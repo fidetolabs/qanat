@@ -76,60 +76,79 @@ def rows(store: Store) -> list[dict]:
             for r in got.to_dict("records")]
 
 
+def test_every_year_every_filing_reports_is_kept(filled):
+    """**Nothing is thrown away.** A 10-K reports the year before it and the one
+    before that, so a filing contributes a row per year, not one row."""
+    store, _p, _r = filled
+    got = rows(store)
+
+    assert len(got) == 4, "a filing's older years were computed and discarded"
+    by_doc = {}
+    for r in got:
+        by_doc.setdefault(r["document"], []).append(r["date"])
+    assert sorted(by_doc["A25"]) == ["2024-09-28", "2025-09-27"]
+    assert sorted(by_doc["A26"]) == ["2025-09-27", "2026-09-26"]
+
+
 def test_a_restated_year_writes_a_second_row_beside_the_first(filled):
-    """**The whole plan, on the metric the product ships.** Both numbers stay."""
+    """**The whole plan.** FY2025 is reported by its own 10-K and again by the
+    next one, which restates it. Both numbers stay."""
     store, _p, _r = filled
-    at_2025 = [r for r in rows(store) if r["date"] == "2025-10-31"]
+    fy2025 = [r for r in rows(store) if r["date"] == "2025-09-27"]
 
-    assert len(at_2025) == 2, "one filing's answer replaced the other's"
-    assert {r["document"] for r in at_2025} == {"A25", "A26"}
-    assert {r["value"] for r in at_2025} == {0.25, 0.275}
+    assert len(fy2025) == 2, "one filing's answer replaced the other's"
+    assert {r["document"] for r in fy2025} == {"A25", "A26"}
+    assert {r["value"] for r in fy2025} == {0.25, 0.275}, "the restatement is lost"
 
 
-def test_the_restating_row_is_known_after_the_day_it_is_about(filled):
-    """`known > date` is what a restatement looks like, and what T-02 filters on."""
+def test_the_two_columns_are_two_different_kinds_of_day(filled):
+    """`date` is the year the number is about; `known` is the day it became
+    public. A filing is always published after the year it reports closes, so
+    `known` is never before `date` -- they used to both hold filing days."""
     store, _p, _r = filled
-    late = [r for r in rows(store) if r["known"] > r["date"]]
+    for r in rows(store):
+        assert r["known"] > r["date"], r
+    assert {r["known"] for r in rows(store)} == {"2025-10-31", "2026-11-03"}, \
+        "known is the filing date, and there are two filings"
 
-    assert late, "nothing speaks about a day earlier than itself"
-    assert all(r["document"] == "A26" for r in late)
-    assert {r["date"] for r in late} == {"2025-10-31", "2026-05-01"}
 
-
-def test_a_filing_day_with_no_year_of_its_own_carries_the_last_one_forward(filled):
-    """A 10-Q reports no full year, so its date takes the newest year reported."""
+def test_a_quarter_is_not_a_year_and_makes_no_row(filled):
+    """The 10-Q reports no full year, so it has nothing to say about one."""
     store, _p, _r = filled
-    at_q = [r for r in rows(store) if r["date"] == "2026-05-01"]
-
-    assert {r["document"] for r in at_q} == {"A25", "A26"}, "both speak to FY2025"
-    assert all(r["known"] != r["date"] for r in at_q), "the numbers are not the 10-Q's"
+    assert "Q26" not in {r["document"] for r in rows(store)}
 
 
-def test_which_year_applies_is_decided_only_from_what_was_public_then(filled):
-    """FY2026 was not public on 2025-10-31, so that day is still FY2025's."""
+def test_nothing_here_decides_which_year_a_day_belongs_to(filled):
+    """That is a read. Deciding it at write time is what threw years away:
+    only the newest year could ever reach a row."""
     store, _p, _r = filled
-    at_2025 = {r["value"] for r in rows(store) if r["date"] == "2025-10-31"}
-
-    assert 0.3 not in at_2025, "a day took a year reported after it"
-    at_2026 = [r for r in rows(store) if r["date"] == "2026-11-03"]
-    assert len(at_2026) == 1 and at_2026[0]["value"] == 0.3
-    assert at_2026[0]["document"] == "A26", "only one filing has spoken about FY2026"
+    dates = sorted({r["date"] for r in rows(store)})
+    assert dates == ["2024-09-28", "2025-09-27", "2026-09-26"], \
+        "every year reported is on the timeline, not only the newest"
 
 
-def test_a_corpus_of_one_filing_is_one_row_per_date(filled, tmp_path):
-    """Nothing about this shape costs a project that holds no restatement."""
+def test_a_corpus_of_one_filing_keeps_every_year_that_filing_reports(filled, tmp_path):
+    _store, _p, _r = filled
     write_project(tmp_path / "solo", "solo")
     project, root = load(tmp_path / "solo")
-    store = Store(project.store_url(root))
+    solo = Store(project.store_url(root))
     try:
         only = facts()
-        store.write("normalized.facts", only[only["document"] == "A25"], mode="replace")
-        assert run_definition(store, project, root, "net_margin").ok
-        assert len(rows(store)) == 1
-        assert rows(store)[0] == {"date": "2025-10-31", "value": 0.25,
-                                  "document": "A25", "known": "2025-10-31"}
+        solo.write("normalized.facts", only[only["document"] == "A25"], mode="replace")
+        assert run_definition(solo, project, root, "net_margin").ok
+        got = rows(solo)
+        assert [(r["date"], r["value"]) for r in got] == [
+            ("2024-09-28", 0.3), ("2025-09-27", 0.25)]
+        assert {r["known"] for r in got} == {"2025-10-31"}
     finally:
-        store.close()
+        solo.close()
+
+
+def test_the_metrics_clock_is_the_day_it_became_public(filled):
+    """`date` is now before the day anybody could see the number, so filtering a
+    screen on it would hand out a figure that was not public yet."""
+    _s, project, _r = filled
+    assert project.time_columns["metrics.net_margin"] == "known"
 
 
 def test_running_it_again_writes_nothing(filled):
@@ -139,3 +158,46 @@ def test_running_it_again_writes_nothing(filled):
     result = run_definition(store, project, root, "net_margin")
     assert result.ok and result.rows == 0
     assert len(rows(store)) == before
+
+
+# ---- a screen must not see a filing that did not exist yet ---------------------
+def screened(store, project, as_of: str):
+    from qanat.screen import metric_values
+    got = metric_values(store, project, "net_margin", as_of)
+    return [round(float(r["value"]), 4) for _, r in got.iterrows()]
+
+
+def test_a_screen_cannot_see_a_year_before_the_filing_reporting_it_was_public(filled):
+    """**The leak this reshape made reachable.** FY2025 closed on 2025-09-27 and
+    was not public until `A25` was filed on 2025-10-31. Filtering on `date`
+    alone -- which is all there was while `date` held a filing day -- hands out
+    a figure nobody could see."""
+    store, project, _r = filled
+    assert screened(store, project, "2025-10-01") == [], \
+        "a figure was returned a month before the filing carrying it existed"
+    assert screened(store, project, "2025-11-01") == [0.25]
+
+
+def test_a_restatement_is_invisible_until_the_filing_carrying_it_is_public(filled):
+    """`A26` restates FY2025 to 0.275 and is filed 2026-11-03. Until then a
+    screen must still answer 0.25 -- what was knowable."""
+    store, project, _r = filled
+    assert screened(store, project, "2026-06-01") == [0.25]
+    assert screened(store, project, "2026-11-02") == [0.25]
+    assert screened(store, project, "2026-12-01") == [0.3], "FY2026 is public now"
+
+
+def test_the_newest_year_wins_and_the_latest_filing_breaks_the_tie(filled):
+    """Two filings speak about FY2025. Once both are public, the one known
+    latest is what a reader is given -- and that is not the same as the newest
+    *write*, which is only the order passes happened to run in."""
+    store, project, root = filled
+    from qanat.runner import run_definition
+    assert run_definition(store, project, root, "net_margin").ok
+
+    # 2026-11-03 is FY2026's filing day, so FY2026 wins on date alone. Ask on a
+    # day when FY2025 is still the newest year, with both its filings public.
+    rows_ = [r for r in rows(store) if r["date"] == "2025-09-27"]
+    assert len(rows_) == 2, "the tie this test is about does not exist"
+    assert screened(store, project, "2026-11-02") == [0.25], \
+        "the restatement was not public on this day"

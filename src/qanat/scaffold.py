@@ -53,7 +53,7 @@ time_columns:
   normalized.facts: as_of
   normalized.spans: as_of
   # One clock per metric table, because one metric is one table.
-  metrics.net_margin: date
+  metrics.net_margin: known
 
 # ------------------------------------------------------------------ the corpus --
 # Which tables hold the documents and the numbers pulled out of them. The
@@ -167,12 +167,21 @@ transform_job_definitions:
 NET_MARGIN_SQL = """\
 -- net_margin -- the starter metric, as a series.
 --
--- **One row per subject per filing date per filing that spoke about it.** `date`
--- is the day the value became true. `known` is the day the filing carrying it
--- became public, and `document` is that filing. The three together are why a
--- restatement does not destroy the number it restates: a 10-K reports the year
--- before it as a comparative, so two filings speak about one day and both rows
--- are kept.
+-- **One row per filing per fiscal year it reports.** The three columns beside
+-- the value are three different things and the names mean what they say:
+--
+--   date      the year the number is about -- the day it became true
+--   known     the day the filing carrying it became public
+--   document  that filing
+--
+-- `date` used to hold a filing day too, which made two columns of filing dates
+-- and no column for the period. A fiscal year with no filing day after it then
+-- had nowhere to sit, so a 10-K's older years -- it reports three -- were
+-- computed and discarded.
+--
+-- **A 10-K reports the year before it, and the year before that.** So one
+-- fiscal year is normally reported by two or three filings, and each gets its
+-- own row: that is where a restatement lives, and both numbers are kept.
 --
 -- It used to take the date as a parameter -- `as_of <= :as_of`, collapsing to
 -- one row per company -- and store nothing. That kind is gone. With nothing
@@ -180,15 +189,17 @@ NET_MARGIN_SQL = """\
 -- ran over every row, so a screen could return a figure that was not public
 -- yet. A stored row also names the execution that wrote it; a computed one has
 -- nothing to name.
+--
+-- **Nothing here picks which year a day belongs to.** That is a read, not a
+-- write: a screen as of D takes the newest `date` whose `known` is on or before
+-- D. Deciding it here is what threw years away.
 WITH annual AS (
   SELECT subject, document, concept, value, as_of, period_end
   FROM normalized__facts
   WHERE dims = '{}' AND NOT is_instant
     AND date_diff('day', period_start, period_end) BETWEEN 350 AND 380
 ), ni AS (
-  -- **Every full year a filing reports, not only its newest.** The year before
-  -- is in the document as a comparative, and that is where a restatement lives.
-  -- Taking only the newest threw it away before anything could keep it.
+  -- Every full year the filing reports, not only its newest.
   SELECT subject, document, as_of, period_end, max(value) AS value
   FROM annual WHERE concept = 'us-gaap:NetIncomeLoss'
   GROUP BY subject, document, as_of, period_end
@@ -205,40 +216,16 @@ WITH annual AS (
       'us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax',
       'us-gaap:Revenues')
   ) WHERE rn = 1
-), reported AS (
-  -- One ratio per filing per fiscal year. A fiscal year usually appears twice:
-  -- in its own 10-K and again as the comparative in the next one.
-  SELECT ni.subject, ni.document, ni.as_of, ni.period_end,
-         ni.value / NULLIF(rev.value, 0) AS value
-  FROM ni JOIN rev
-    ON rev.subject = ni.subject AND rev.document = ni.document
-   AND rev.as_of = ni.as_of AND rev.period_end = ni.period_end
-),
--- Every day anything was filed. A 10-Q carries no annual figure, so the value
--- holds flat from the last year reported before it.
-filing_days AS (SELECT DISTINCT subject, as_of FROM normalized__facts),
--- **Which fiscal year applies on each filing day**, decided only from what was
--- public by then: `r.as_of <= d.as_of`. This is the as-of rule, in the formula,
--- because the answer to *which year applies* must not move when a later filing
--- lands.
-applies AS (
-  SELECT d.subject, d.as_of, max(r.period_end) AS period_end
-  FROM filing_days d
-  JOIN reported r ON r.subject = d.subject AND r.as_of <= d.as_of
-  GROUP BY d.subject, d.as_of
 )
--- **Then every filing that reported that year, not only the first.** A later
--- filing speaking about an earlier day is a restatement: its `known` is after
--- its `date`, and a screen as of a date between the two must not see it.
-SELECT a.subject,
-       CAST(a.as_of AS DATE) AS date,
-       r.value               AS value,
-       r.document            AS document,
-       r.as_of               AS known
-FROM applies a
-JOIN reported r
-  ON r.subject = a.subject AND r.period_end = a.period_end
-WHERE r.value IS NOT NULL
+SELECT ni.subject                   AS subject,
+       CAST(ni.period_end AS DATE)  AS date,
+       ni.value / NULLIF(rev.value, 0) AS value,
+       ni.document                  AS document,
+       CAST(ni.as_of AS DATE)       AS known
+FROM ni JOIN rev
+  ON rev.subject = ni.subject AND rev.document = ni.document
+ AND rev.as_of = ni.as_of AND rev.period_end = ni.period_end
+WHERE ni.value / NULLIF(rev.value, 0) IS NOT NULL
 """
 
 PARSE_FACTS_PY = '''\

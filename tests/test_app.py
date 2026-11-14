@@ -43,9 +43,9 @@ transform_job_definitions:
   - {id: split_sections, from: [raw.documents], to: [normalized.spans],
      script: transforms/split_sections.sql}
   - {id: pe, from: [raw.prices], to: [metrics.pe], script: transforms/metrics/pe.sql,
-     key: [subject, date]}
+     key: [subject, date, document]}
   - {id: roe, from: [normalized.facts], to: [metrics.roe],
-     script: transforms/metrics/roe.sql, key: [subject, date]}
+     script: transforms/metrics/roe.sql, key: [subject, date, document]}
 """
 
 CIK = "0000320193"
@@ -90,14 +90,18 @@ def build(root: Path) -> Path:
         "subject": [CIK, CIK, "0000789019", "0000789019"],
         "as_of": pd.to_datetime(["2024-11-01", "2025-11-01"] * 2),
         "close": [10.0, 12.0, 40.0, 35.0]}), mode="replace")
-    s.write("metrics.pe", pd.DataFrame({
-        "subject": [CIK, CIK, "0000789019", "0000789019"],
-        "date": pd.to_datetime(["2024-11-01", "2025-11-01"] * 2),
-        "value": [28.0, 31.0, 35.0, 33.0]}), mode="replace", key=["subject", "date"])
-    s.write("metrics.roe", pd.DataFrame({
-        "subject": [CIK, CIK, "0000789019", "0000789019"],
-        "date": pd.to_datetime(["2024-11-01", "2025-11-01"] * 2),
-        "value": [1.5, 1.6, 0.35, 0.33]}), mode="replace", key=["subject", "date"])
+    # A metric row names the filing it came from, so `What I hold` can say which
+    # filings have reached it without guessing from nearby dates.
+    metric_key = ["subject", "date", "document"]
+    for ref, values in (("metrics.pe", [28.0, 31.0, 35.0, 33.0]),
+                        ("metrics.roe", [1.5, 1.6, 0.35, 0.33])):
+        s.write(ref, pd.DataFrame({
+            "subject": [CIK, CIK, "0000789019", "0000789019"],
+            "date": pd.to_datetime(["2024-11-01", "2025-11-01"] * 2),
+            "value": values,
+            "document": ["A24", "A25", "M24", "M25"],
+            "known": pd.to_datetime(["2024-11-01", "2025-11-01"] * 2)}),
+            mode="replace", key=metric_key)
     s.close()
     return root
 
@@ -361,7 +365,8 @@ def test_pending_reads_no_whole_table(app, monkeypatch):
         if "normalized__facts" in sql or "normalized__spans" in sql:
             assert "DISTINCT CAST(document" in sql, sql
         if "metrics__" in sql:
-            assert "DISTINCT" in sql and "date" in sql, sql
+            # Which filings wrote rows, not the rows themselves.
+            assert "DISTINCT CAST(document" in sql, sql
 
 
 # ---------------------------------------------------- the transform controls

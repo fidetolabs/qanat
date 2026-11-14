@@ -11,7 +11,6 @@ the logic lives here and both doors call it.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
 from typing import Any
 
 from qanat.models import Project
@@ -180,17 +179,16 @@ def progress(store: Store, project: Project, filer: str,
 
     held = read_company(store, project, filer, limit=limit, concepts=0)
     who = held["filer"]
-    ids = [str(x) for x in (who.get("cik"), who.get("ticker")) if x]
     # **The metric rule lives in one place**, because `pending` asks the same
     # question of the whole project and the two must not be able to disagree
     # about whether a filing has reached a metric.
-    days = _metric_days(store, project)
+    reached_by = _metric_documents(store, project)
 
     rows = []
     for f in held["filings"]:
         facts = int((f.get("facts") or {}).get("total") or 0)
         sections = f.get("sections")
-        reached = _metrics_reached(days, ids, f["filed"])
+        reached = _metrics_reached(reached_by, str(f["document"]))
         rows.append({
             "document": f["document"], "form": f["form"], "filed": f["filed"],
             "period_end": f["period_end"],
@@ -199,7 +197,7 @@ def progress(store: Store, project: Project, filer: str,
             "sections": None if sections is None else len(sections),
             "metrics": reached,
         })
-    return {"filer": who, "metrics": sorted(days), "filings": rows}
+    return {"filer": who, "metrics": sorted(reached_by), "filings": rows}
 
 
 def _corpus_ref(project: Project, which: str) -> str:
@@ -244,48 +242,38 @@ def _documents_with_a_row(store: Store, ref: str,
     return {str(x) for x in got["d"]}
 
 
-def _metric_days(store: Store, project: Project) -> dict[str, set[tuple[str, str]]]:
-    """Per metric, every `(subject, date)` it holds a row for.
+def _metric_documents(store: Store, project: Project) -> dict[str, set[str]]:
+    """Per metric, every filing that wrote a row for it.
 
-    **The join `removal.py` already makes.** A metric row is keyed by subject and
-    date and names no filing, so this pair is the only thing that ties one to a
-    filing -- and it is what `removal` resolves to say which metric values a
-    removal takes with it. One aggregate per metric table, never a whole table.
+    **Exact, where this used to be a guess.** A metric row carries the
+    `document` it came from, so *has this filing reached this metric* is a
+    lookup rather than a rule about nearby dates. It was *does the filer have a
+    value dated at or after this filing* -- which marked every older filing done
+    the moment a newer one landed -- and then *is there a row at this filing's
+    own date*, which stopped being answerable at all once `date` became the year
+    a number is about rather than the day something was filed.
+
+    One aggregate per metric table, never a whole table.
     """
-    out: dict[str, set[tuple[str, str]]] = {}
+    out: dict[str, set[str]] = {}
     for mid in project.metric_ids():
         ref = project.metric_ref(mid)
-        days: set[tuple[str, str]] = set()
+        docs: set[str] = set()
         if ref and store.table_info(ref) is not None:
-            got = store.query(
-                f"SELECT DISTINCT CAST(subject AS VARCHAR) AS s, "
-                f"CAST(date AS VARCHAR) AS d FROM {store.readable(ref)}")
-            for r in got.itertuples():
-                if r.d is not None and str(r.d) not in ("NaT", "None", "nan"):
-                    days.add((str(r.s), str(r.d)[:10]))
-        out[mid] = days
+            info = store.table_info(ref)
+            if "document" in {c for c, _ in (info.columns if info else [])}:
+                got = store.query(
+                    f"SELECT DISTINCT CAST(document AS VARCHAR) AS d "
+                    f"FROM {store.readable(ref)}")
+                docs = {str(x) for x in got["d"] if x is not None}
+        out[mid] = docs
     return out
 
 
-def _metrics_reached(days: dict[str, set[tuple[str, str]]], subjects: Iterable[str],
-                     filed: str) -> list[str]:
-    """Which metrics hold a row for this filing.
-
-    **One rule, read by `progress` and by `pending`**, and a strict one: the
-    metric has a row at this filing's own date, not merely a newer one for the
-    same filer.
-
-    It used to ask whether the filer had a value dated at or after this day --
-    *the value a read as of that day would see.* That sentence is true and it is
-    not what the column beside `Facts` and `Sections` means: **one newer filing
-    marked every older one done**, including filings nothing had parsed. Worse,
-    `pending` read the same answer to decide whether the metric had work, so an
-    older filing's facts could land and the metric never ran over them.
-    """
-    ids = [s for s in subjects if s]
-    day = str(filed)[:10]
-    return sorted(mid for mid, held in days.items()
-                  if any((s, day) in held for s in ids))
+def _metrics_reached(by_metric: dict[str, set[str]], document: str) -> list[str]:
+    """Which metrics this filing wrote a row for. One rule, read by `progress`
+    and by `pending`, so the two cannot disagree."""
+    return sorted(mid for mid, docs in by_metric.items() if document in docs)
 
 
 def stale(store: Store, project: Project) -> list[str]:
@@ -407,7 +395,7 @@ def pending(store: Store, project: Project,
     except CatalogError as exc:
         spans_note = str(exc)
 
-    days = _metric_days(store, project)
+    reached_by = _metric_documents(store, project)
     waits_on = _metrics_wait_on(project)
     # **What has work to do, asked per transform.** A metric is not per-filing:
     # its rows are keyed by subject and date, and whether it should run again is
@@ -418,7 +406,6 @@ def pending(store: Store, project: Project,
                         "stale": len(behind)}
     for r in held.itertuples():
         doc, filed = str(r.document), str(r.filed)[:10]
-        subjects = {str(x) for x in (r.filer, r.ticker) if x and str(x) != "None"}
         row: dict[str, Any] = {"document": doc, "filer": str(r.filer),
                                "ticker": None if not r.ticker else str(r.ticker),
                                "form": None if not r.form else str(r.form),
@@ -428,7 +415,7 @@ def pending(store: Store, project: Project,
         # n/a is a form with no vocabulary, and it gets no key at all.
         if spans_note is None and vocabulary(row["form"]):
             row["sections"] = doc not in has_spans
-        reached = set(_metrics_reached(days, subjects, filed))
+        reached = set(_metrics_reached(reached_by, doc))
         row["metrics"] = [mid for mid in mids if mid not in reached]
 
         # **What this filing cannot be asked for yet, and why.** A metric reads

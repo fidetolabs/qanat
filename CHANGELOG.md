@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+### `date` is the year a number is about, and `known` is the filing date
+
+**Two columns were both holding filing dates.** `known` was right — the day the filing became
+public. `date` was also a filing day, so there was no column for the period a number covers, and a
+fiscal year with no filing day after it had nowhere to sit.
+
+**A 10-K reports three years, not one.** Apple's 2025 10-K carries FY2023, FY2024 and FY2025; the
+2026 one carries FY2024, FY2025 and FY2026. That is six values the product could compute, and it
+stored two of them: the formula decided *which year a day belongs to* at write time, so only the
+newest year each filing reported could ever reach a row. **FY2023 and FY2024 were computed and
+thrown away.**
+
+`date` now holds the fiscal year end. The starter metric writes one row per filing per year it
+reports — six rows for those two 10-Ks, with FY2024 and FY2025 each carrying two, one per filing.
+Nothing is discarded, and which year a day belongs to became a **read**: a screen as of D takes the
+newest `date` whose `known` is on or before D.
+
+**And that opened a leak, so this closes it too.** With `date` holding a filing day, filtering a
+screen on `date` was an accidental guard — `date` and `known` were the same day for a row's first
+reporting. With `date` holding a period end, FY2025 reads as true from 2025-09-27 while the filing
+carrying it was not public until 2025-10-31, and a screen at 2025-10-01 returned a figure nobody
+could see. `metric_values` filters on both columns now, and the scaffold's `time_columns` points the
+as-of views at `known`. Three tests fail if the `known` bound is removed.
+
+**A filing reaches a metric when a row names it**, which is exact where it used to be a rule about
+nearby dates. On a corpus of two 10-Ks and two 10-Qs the 10-Ks read as having reached `net_margin`
+and the 10-Qs read as having reached nothing — which is true, and what the old guess hid: a 10-Q
+reports no full year and contributes no value.
+
 ### The starter metric keeps the years a filing restates
 
 **The contract could hold every vintage and the shipped formula still wrote one row per date.**

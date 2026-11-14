@@ -293,13 +293,27 @@ def metric_values(store: Store, project, mid: str, as_of: str,
             f"{', '.join(missing)}"
         )
 
+    # **Two bounds, because a metric row carries two days.** `date` is the day
+    # the value became true and `known` is the day the filing carrying it became
+    # public -- and for a restatement `known` is *after* `date`, so filtering on
+    # `date` alone hands out a figure nobody could see yet.
+    #
+    # Filtering on `known` alone is not enough either: a value is not true
+    # before the period it is about has closed. Both, and the newest `date`
+    # among what is left wins -- which is *the most recent full year reported by
+    # this date*, the thing the formula used to decide at write time and threw
+    # years away doing.
     where, params = ["CAST(date AS DATE) <= CAST(? AS DATE)"], [as_of]
+    if "known" in held:
+        where.append("CAST(known AS DATE) <= CAST(? AS DATE)")
+        params.append(as_of)
     if version:
         # **Read the physical table, not the `now` view.** Pinning asks for the
         # rows one execution wrote, and some of those are rows the view treats
         # as superseded -- which is the whole point of being able to pin.
         reading = store.raw_ref(ref)
-        order = f'date DESC, "{SEQ_COL}" DESC'
+        order = (f'date DESC, {"known DESC, " if "known" in held else ""}'
+                 f'"{SEQ_COL}" DESC')
         # Cast, because a table whose every execution is null -- one written
         # entirely outside a job -- reads back as VARCHAR.
         where.append(
@@ -308,7 +322,10 @@ def metric_values(store: Store, project, mid: str, as_of: str,
             f"WHERE definition_version = ?)")
         params.append(version)
     else:
-        reading, order = store.readable(ref), "date DESC"
+        reading = store.readable(ref)
+        # Two filings may speak about one `date`. The one known latest, of
+        # those public by `as_of`, is what a reader then would have been given.
+        order = "date DESC, known DESC" if "known" in held else "date DESC"
 
     try:
         df = store.query(
