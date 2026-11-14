@@ -434,3 +434,72 @@ def test_naming_the_definition_and_a_scope_is_still_refused(ready):
                      documents=["A25"], ingest=False)
     assert out["results"][0]["status"] == "failed"
     assert "SQL script" in out["results"][0]["error"]
+
+
+# --------------------------------- a metric reads facts, and may not be asked
+# ------------------------------------------- for a filing that has none (T-05)
+def test_a_filing_with_no_facts_is_blocked_on_metrics_and_says_so(ready):
+    store, project, _root = ready
+    a_filing(store, "A26", "2026-08-01")
+
+    row = next(r for r in pending(store, project)["filings"] if r["document"] == "A26")
+    assert row["metrics"] == ["margin"], "the value genuinely does not exist"
+    assert row["blocked"]["metrics"] == "this filing's facts are not parsed yet"
+    assert "facts" not in row["blocked"], "facts read the documents and wait on nothing"
+
+
+def test_asking_for_one_filings_metrics_before_its_facts_is_refused(ready):
+    """`ok` with 0 rows and an unchanged mark is worse than a refusal.
+
+    It is what the author hit: the control was there, the click reported success,
+    and nothing filled.
+    """
+    store, project, root = ready
+    a_filing(store, "A26", "2026-08-01")
+
+    with pytest.raises(ValueError, match="nothing to read for it"):
+        runner.run(store, project, root, kind="metrics", documents=["A26"])
+
+
+def test_parsing_the_facts_unblocks_it_and_then_the_metric_fills(ready):
+    store, project, root = ready
+    a_filing(store, "A26", "2026-08-01")
+    runner.run(store, project, root, kind="facts", documents=["A26"])
+
+    left = [r for r in pending(store, project)["filings"] if r["document"] == "A26"]
+    assert not (left and left[0].get("blocked")), "still blocked after its facts landed"
+    out = runner.run(store, project, root, kind="metrics", documents=["A26"])
+    assert out["ok"] and out["results"][0]["rows"] > 0
+
+
+def test_a_filing_that_already_has_facts_is_not_blocked(ready):
+    """The two filings the fixture already transformed are ready by definition."""
+    store, project, _root = ready
+    assert pending(store, project)["filings"] == []
+
+
+def test_the_top_button_is_unaffected_and_does_them_in_order(ready):
+    """Which is what the author observed: only the top button filled the metric."""
+    store, project, root = ready
+    a_filing(store, "A26", "2026-08-01")
+
+    out = runner.run(store, project, root, pending=True)
+    assert out["ok"], out
+    ran = [r["definition"] for r in out["results"]]
+    assert ran.index("parse_facts") < ran.index("margin"), "the metric ran before its input"
+    assert pending(store, project)["counts"]["filings"] == 0
+
+
+def test_what_the_metrics_wait_on_is_read_off_the_project(ready):
+    """A project whose metrics read something else is not told it waits on facts."""
+    from qanat.catalog import _metrics_wait_on
+
+    _store, project, root = ready
+    assert _metrics_wait_on(project) == ["facts"]
+
+    (root / "jobs.yaml").write_text((root / "jobs.yaml").read_text().replace(
+        "from: [normalized.facts]", "from: [normalized.spans]"))
+    (root / "transforms" / "metrics" / "margin.sql").write_text(
+        "SELECT subject, max(as_of) AS date, 1.0 AS value FROM normalized__spans GROUP BY subject")
+    other, _ = load(str(root))
+    assert _metrics_wait_on(other) == ["sections"]

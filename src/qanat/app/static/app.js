@@ -481,12 +481,19 @@ async function holdings(view, [filer]) {
   // server. A cell with no entry has reached its kind and gets no control.
   const todo = Object.fromEntries((mine.filings || []).map((r) => [r.document, r]));
 
+  // **A control is drawn only where it can do something, and disabled where it
+  // cannot yet.** A metric reads facts, so asking for one filing's metrics before
+  // its facts are parsed runs a formula over rows that are not there -- `ok`, no
+  // rows, and the mark exactly where it was. The server says what a filing is
+  // waiting on; the page shows the reason and the Facts control is the next cell along.
   const cell = (f, kind, drawn) => {
     const row = todo[f.document] || {};
     const due = kind === "metrics" ? (row.metrics || []).length > 0 : row[kind] === true;
     if (!due) return drawn;
     const { label } = KINDS.find((k) => k.key === kind);
-    return `${drawn} <button type="button" class="ghost tiny go" data-kind="${kind}" data-acc="${h(f.document)}" ${lock("run")}>${label}</button>`;
+    const waiting = (row.blocked || {})[kind];
+    const state = waiting ? `disabled title="${h(waiting)}"` : lock("run");
+    return `${drawn} <button type="button" class="ghost tiny go" data-kind="${kind}" data-acc="${h(f.document)}" ${state}>${label}</button>`;
   };
 
   $("#one").innerHTML = `

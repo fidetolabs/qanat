@@ -391,6 +391,13 @@ def test_the_page_reads_whether_there_is_anything_to_do(app):
     assert "nothing to transform" in holdings
 
 
+def test_a_blocked_control_is_drawn_disabled_with_its_reason(app):
+    """A control is shown only where it can do something, and the server says where."""
+    js = APP_JS.read_text()
+    assert "(row.blocked || {})[kind]" in js
+    assert 'disabled title="${h(waiting)}"' in js
+
+
 def test_a_row_control_posts_a_kind_and_one_filing(app):
     js = APP_JS.read_text()
     assert "{ kind: b.dataset.kind, documents: [b.dataset.acc] }" in js

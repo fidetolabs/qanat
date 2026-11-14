@@ -281,6 +281,30 @@ def _metrics_reached(newest: dict[str, dict[str, str]], subjects: Iterable[str],
                   if any((by_subject.get(s) or "") >= day for s in ids))
 
 
+def _metrics_wait_on(project: Project) -> list[str]:
+    """Which of the corpus kinds the metric transforms read.
+
+    **A metric reads facts, and that is the project's graph rather than a fact
+    about metrics.** Read off the transforms' own `reads` against the tables the
+    project names as its corpus, so a project whose metrics read something else
+    is not told it is waiting on facts.
+    """
+    from qanat.runner import _what_it_is
+
+    corpus = project.corpus
+    named = {(getattr(corpus, which, "") or ""): kind
+             for which, kind in (("facts", "facts"), ("spans", "sections"))} if corpus else {}
+    out: list[str] = []
+    for s in project.transform_job_definitions:
+        if _what_it_is(project, s)[0] != "metric":
+            continue
+        for ref in s.reads:
+            kind = named.get(ref)
+            if kind and kind not in out:
+                out.append(kind)
+    return out
+
+
 def pending(store: Store, project: Project,
             filer: str | None = None) -> dict[str, Any]:
     """Which held filings are missing facts, sections or metrics.
@@ -351,6 +375,7 @@ def pending(store: Store, project: Project,
         spans_note = str(exc)
 
     newest = _newest_metric_dates(store, project)
+    waits_on = _metrics_wait_on(project)
 
     rows, counts = [], {"facts": 0, "sections": 0, "metrics": 0, "filings": 0}
     for r in held.itertuples():
@@ -367,6 +392,21 @@ def pending(store: Store, project: Project,
             row["sections"] = doc not in has_spans
         reached = set(_metrics_reached(newest, subjects, filed))
         row["metrics"] = [mid for mid in mids if mid not in reached]
+
+        # **What this filing cannot be asked for yet, and why.** A metric reads
+        # facts, so asking for one filing's metrics before its facts are parsed
+        # runs a formula over rows that are not there -- which reports `ok` and
+        # no rows, and leaves the mark where it was. Pending stays true, because
+        # the value genuinely does not exist and a whole pass still has to do it.
+        blocked = {}
+        if row["metrics"]:
+            waiting = [k for k in waits_on if row.get(k) is True]
+            if waiting:
+                # Both kind names are already plural, so the verb never varies.
+                blocked["metrics"] = (
+                    f"this filing's {' and '.join(waiting)} are not parsed yet")
+        if blocked:
+            row["blocked"] = blocked
 
         counts["facts"] += int(row["facts"])
         counts["sections"] += int(row.get("sections", False))

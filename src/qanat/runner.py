@@ -664,6 +664,23 @@ def run(store: Store, project: Project, root: Path, *, definition: str | None = 
                 whole.extend(cannot)
                 documents = None
         if kind == "metrics" and documents is not None:
+            # **A metric reads facts, so this call can be impossible.** Asked for
+            # a filing whose facts are not parsed, the formula runs over rows
+            # that are not there: `ok`, no rows, nothing changed. A green answer
+            # and no change is worse than a refusal, so it is a refusal.
+            from qanat.catalog import pending as what_is_left
+
+            by_doc = {r["document"]: r for r in what_is_left(store, project)["filings"]}
+            named = [str(d) for d in documents]
+            stuck = [(d, (by_doc.get(d, {}).get("blocked") or {}).get("metrics"))
+                     for d in named]
+            stuck = [(d, why) for d, why in stuck if why]
+            if len(stuck) == len(named) and named:
+                one, why = stuck[0]
+                raise ValueError(
+                    f"{why} for {one}, so a metric has nothing to read for it. "
+                    f"Run the facts transform for it first, or run everything that "
+                    f"is pending, which does them in order")
             # **A metric row is keyed by subject and date and names no filing**, and
             # its formula aggregates a filer's history -- so narrowing its input
             # would change its answer rather than narrow it. It is keyed, so it

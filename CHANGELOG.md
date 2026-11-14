@@ -43,6 +43,21 @@ refused — there the caller asked for something that cannot be honoured.
 **A whole pass is still what `POST /api/run {}` and the clock do.** Re-reading every document is how
 a parser change is applied, the stored bytes exist for it, and nothing here takes it away.
 
+### A metric reads facts, so it cannot be asked for a filing that has none
+
+The row control for metrics was drawn whenever a filing had no metric value,
+including when that filing's facts had never been parsed — and then it could not work. With no
+facts table at all it failed with `upstream table(s) not there yet`; with a facts table that simply
+did not hold this filing, **it reported `ok`, wrote 0 rows, left the mark where it was and said
+nothing.** A green answer and no change is the worse of the two.
+
+`pending` now says what a filing is waiting on, read off the metric transforms' own `reads` against
+the tables the project names as its corpus — so a project whose metrics read something else is not
+told it waits on facts. The control is drawn disabled with the reason, and
+`{"kind": "metrics", "documents": [...]}` for filings with no facts is refused by name instead of
+succeeding emptily. `{"pending": true}` was never affected: it parses the facts and then runs the
+metric, in that order.
+
 ### The pages ask for what is missing, and say when they are working
 
 The transform button on Find & ingest is gone. It was the same action as the one on What I hold and
