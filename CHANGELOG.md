@@ -1,5 +1,138 @@
 # Changelog
 
+## Unreleased
+
+**Running the transforms used to mean running all of them over everything.** Ingest one 10-Q and
+Qanat re-parsed every filing held, and rebuilt `normalized.facts` and `normalized.spans` from
+scratch. The work grew with the corpus and not with what arrived, and a whole-table rebuild writes
+over rows that have already been answered with — which is what
+*data once served is never replaced automatically* refuses. Found while driving the pages by hand.
+
+### A pass can be the size of what is missing
+
+`catalog.pending` says which held filings have no facts, no sections, or no value for a metric. It
+is `progress`'s three rules asked of the whole project rather than one filer, and the metric rule
+now lives in one place so the two cannot disagree. Served at `GET /api/pending`, and not as an MCP
+tool: an agent asks `read_company` and reads the counts, which is exactly where `progress` already
+sits.
+
+`run` takes a scope. `{"pending": true}` works it out — each parser gets the filings missing its
+output, a metric runs when some filing has no value, and **a transform with nothing to do is not run
+at all**, so it leaves no execution behind. `{"kind": "facts", "documents": [...]}` is one filing's
+worth of one job; the caller names the kind and the project says which definition that is.
+
+**The scope is applied in `ctx.read`, so a project's existing transform scripts need no edit.** The
+scaffolded parsers loop over `ctx.read("raw.documents")` and build a frame from what they are
+handed. Hand them three documents and they are a three-document pass.
+
+**And the write no longer rebuilds the table.** `Store.replace_rows_for` drops the scoped documents'
+rows and appends the new ones under one lock, so every other filing's rows are not touched at all.
+That is the half that is about served rows rather than about speed.
+
+What it refuses, by name rather than by silence: a screen cannot be narrowed (it reads the whole
+graph as it stood on a day); an ingestion job takes no scope; a transform whose output carries no
+`document` column cannot say which of its rows a scoped pass owns; and `ctx.sql` naming the
+documents table during a scoped pass is refused the same way it is refused during a screen — it
+would read around the scope. **`{"documents": []}` does nothing** rather than falling through to a
+full re-parse.
+
+**A SQL transform cannot be narrowed, and that is not an error.** It names its own inputs, so
+`{"pending": true}` runs it whole and says so. Only an explicitly named definition *and* scope is
+refused — there the caller asked for something that cannot be honoured.
+
+**A whole pass is still what `POST /api/run {}` and the clock do.** Re-reading every document is how
+a parser change is applied, the stored bytes exist for it, and nothing here takes it away.
+
+### A metric is stale, not unreached
+
+**A filing used to read as having reached a metric when the filer merely had a newer value.** A
+metric row is keyed by subject and date and names no filing, so the page had to guess — and the
+guess it made was *does this company have any value dated at or after this filing's date*. One
+newer filing therefore marked every older one done, including filings nothing had parsed.
+
+**And the same guess decided whether the metric transform had work.** An older filing's facts could
+land while the metric was skipped, so the row it should have written was missing for good. Nothing
+re-runs a transform that reported `ok`. Before the scoped pass, `Run the transforms` re-ran
+everything and this could not happen — the skip is what introduced it.
+
+Three questions now, each asked of the thing it is about:
+
+| Question | Rule |
+| --- | --- |
+| has *this filing* reached a metric? | the metric holds a row at `(subject, that filing's date)` — the join `removal.py` already makes |
+| does *this transform* have work? | a table it reads was written after the tables it writes, read off `updated_at`, which is `max(ended_at)` over the successful executions that wrote it |
+| should a *control* be offered? | the filing has no row **and** the metric is behind something |
+
+**Staleness comes off the run log and not off row dates**, because `freshness` compares the newest
+*day* each side holds and a backfilled filing moves neither maximum. The third rule is what stops
+the strict first one from making the button permanent: a filing a formula legitimately yields
+nothing for shows `0 of 1`, offers no control, and does not hold the button open.
+
+`counts.metrics` is gone from `/api/pending` and `counts.stale` and `stale` take its place. It
+summed a per-filing answer to a question that is not per-filing, and that sum is what did the
+damage.
+
+### A metric reads facts, so it cannot be asked for a filing that has none
+
+The row control for metrics was drawn whenever a filing had no metric value,
+including when that filing's facts had never been parsed — and then it could not work. With no
+facts table at all it failed with `upstream table(s) not there yet`; with a facts table that simply
+did not hold this filing, **it reported `ok`, wrote 0 rows, left the mark where it was and said
+nothing.** A green answer and no change is the worse of the two.
+
+`pending` now says what a filing is waiting on, read off the metric transforms' own `reads` against
+the tables the project names as its corpus — so a project whose metrics read something else is not
+told it waits on facts. The control is drawn disabled with the reason, and
+`{"kind": "metrics", "documents": [...]}` for filings with no facts is refused by name instead of
+succeeding emptily. `{"pending": true}` was never affected: it parses the facts and then runs the
+metric, in that order.
+
+### The pages ask for what is missing, and say when they are working
+
+The transform button on Find & ingest is gone. It was the same action as the one on What I hold and
+the worse place for it: that page chooses filings and cannot say what else in the project is still
+missing something, so it could only ever offer a pass over everything. The sentence after a landing
+names where to go instead.
+
+On What I hold the button is enabled only when something is pending and says how much, disabled with
+*nothing to transform* when it is not. Each filing row carries a control per kind — facts, sections,
+metrics — shown only where that kind is missing, and never on a form with no section vocabulary,
+because n/a is not work to do. A running control becomes a spinner, the row's other controls go
+quiet, and when it ends the page is redrawn **from the server**: a count the page worked out itself
+is a count that can be wrong.
+
+### The pages remember where you were
+
+**Leaving a page and coming back through the nav used to throw away everything you had done on it.**
+Search a ticker on Find & ingest, look at What I hold, come back: an empty form. Pick a company,
+visit Metrics, come back: nothing picked.
+
+Four of the pages already kept their state in the URL — `#/holdings/0000320193`, `#/metrics/pe`,
+`#/filters/cheap`, `#/tables/normalized.facts` — and the browser's own Back button always restored
+them, which is what says the router was never the problem. **The nav was.** Its links are written
+once and bare in `index.html`, so clicking one meant *go to that page's empty state*. They are now
+rewritten on every route to point at where that page last was. Settings is left alone, because it
+sends itself to `#/settings/empty` when there is no project.
+
+**And Find & ingest kept nothing at all**, so there was nothing to come back to even with a correct
+link. The search is part of the route now — `#/filings?companies=AAPL&form=10-K,10-Q` — which gives
+it a Back button, a reload and a shareable link like every other page. Its answer and **the filings
+ticked for ingest** are held in the page's memory keyed by that query, so returning draws what EDGAR
+already said and asks nothing: the SEC is rate-limited and going back and forth is the point of the
+page. Pressing Find always asks again. A reload clears the memory and keeps the hash, so the search
+re-runs — a reload is the one gesture that means *get this again*.
+
+### One search, several form types
+
+`find_filings` and `GET /api/filings/find` take one form or several, so a filer's 10-K and 10-Q
+history comes back as one list instead of two searches whose results cannot be read together. The
+page's dropdown is a row of checkboxes; ticking none still means every form. `limit` keeps its
+meaning — the newest N per company across the forms asked for, not N of each, because a per-form cap
+cuts the history at a different date for each form.
+
+Finding stays unrestricted and ingesting stays narrow: an 8-K in the results is still marked
+`not today`.
+
 ## 0.12.2 — 2026-11-10
 
 **The documents had drifted off the code, and three of them agreed with each other.** Found by

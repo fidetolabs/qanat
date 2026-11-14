@@ -159,6 +159,337 @@ def test_the_page_shell_passes_without_the_token_and_the_api_does_not(tmp_path):
         c.app.state.qanat_session.close()
 
 
+def test_the_find_route_takes_several_forms_comma_separated(app, monkeypatch):
+    """The page posts one string; the service gets the list.
+
+    Comma-separated because `companies` on this same endpoint already is, and a
+    page posting two lists should not have two ways of writing one.
+    """
+    seen = {}
+
+    def fake_find(store, project, companies, **kw):
+        seen.update(companies=companies, **kw)
+        return {"found": 0, "filings": [], "form": kw.get("form")}
+
+    monkeypatch.setattr("qanat.filings.find", fake_find)
+
+    assert app.get("/api/filings/find?companies=AAPL,MSFT&form=10-K,10-Q").status_code == 200
+    assert seen["companies"] == ["AAPL", "MSFT"]
+    assert seen["form"] == ["10-K", "10-Q"]
+
+    app.get("/api/filings/find?companies=AAPL&form=10-K")
+    assert seen["form"] == ["10-K"], "one form still works"
+
+    app.get("/api/filings/find?companies=AAPL")
+    assert seen["form"] is None, "nothing ticked is every form, not an empty filter"
+
+    app.get("/api/filings/find?companies=AAPL&form=")
+    assert seen["form"] is None, "an empty string is not a form"
+
+
+def test_the_find_tool_and_the_find_route_take_the_same_forms():
+    """Both doors over one service, so neither may be narrower than the other."""
+    from qanat import mcp
+
+    tool = next(x for x in mcp.TOOLS if x["name"] == "find_filings")
+    form = tool["inputSchema"]["properties"]["form"]
+    assert form["type"] == ["string", "array"]
+    assert form["items"] == {"type": "string"}
+
+
+# ------------------------------------------------- what is not transformed yet
+def a_document(store, doc_id: str, form: str, filed: str) -> None:
+    """One more filing in the corpus, with nothing downstream of it."""
+    keys = json.dumps({"ticker": "AAPL", "company_name": "Apple Inc.", "cik": CIK})
+    store.write("raw.documents", pd.DataFrame({
+        "id": [doc_id], "entity": [CIK], "doc_type": [form],
+        "published_at": pd.to_datetime([filed]),
+        "period_end": pd.to_datetime([filed]),
+        "source_keys": [keys]}), mode="append", key=["id"])
+
+
+def test_nothing_is_pending_when_every_filing_has_been_transformed(app):
+    from qanat.catalog import pending
+
+    s = app.app.state.qanat_session
+    out = pending(s.store, s.project)
+    assert out["counts"] == {"facts": 0, "sections": 0, "filings": 0, "stale": 0}
+    assert out["filings"] == []
+    assert out["metrics"] == ["pe", "roe"]
+    assert out["stale"] == [], "nothing has been overtaken by what it reads"
+
+
+def test_a_freshly_ingested_filing_is_the_only_thing_pending(app):
+    """The button's whole job: offer a pass for what arrived, not for the corpus."""
+    from qanat.catalog import pending
+
+    s = app.app.state.qanat_session
+    a_document(s.store, "A26", "10-Q", "2026-08-01")
+
+    out = pending(s.store, s.project)
+    assert out["counts"]["filings"] == 1
+    assert [r["document"] for r in out["filings"]] == ["A26"]
+    row = out["filings"][0]
+    assert row["facts"] is True and row["sections"] is True
+    assert row["metrics"] == ["pe", "roe"]
+    assert row["form"] == "10-Q" and row["ticker"] == "AAPL"
+    # **`counts` has no per-filing metric total.** Whether a metric should run
+    # again is a question about the run log, not a sum over filings -- summing it
+    # is what let a backfilled filing be skipped.
+    assert out["counts"] == {"facts": 1, "sections": 1, "filings": 1, "stale": 0}
+
+
+def test_a_form_with_no_section_vocabulary_is_never_pending_sections(app):
+    """n/a is not work to do, or the button never goes quiet.
+
+    An 8-K has no sections to find, which is the honest answer rather than a
+    confident wrong offset -- so it gets no `sections` key at all.
+    """
+    from qanat.catalog import pending
+
+    s = app.app.state.qanat_session
+    a_document(s.store, "A27", "8-K", "2026-09-01")
+
+    row = next(r for r in pending(s.store, s.project)["filings"] if r["document"] == "A27")
+    assert "sections" not in row, "n/a must not be reported as pending"
+    assert row["facts"] is True, "an 8-K still has facts to parse"
+    assert pending(s.store, s.project)["counts"]["sections"] == 0
+
+
+def test_pending_and_the_holdings_page_cannot_disagree(app):
+    """Both answer *has this filing got somewhere*, so one rule serves both."""
+    from qanat.catalog import pending, progress
+
+    s = app.app.state.qanat_session
+    a_document(s.store, "A26", "10-Q", "2026-08-01")
+
+    drawn = {r["document"]: r for r in progress(s.store, s.project, "AAPL")["filings"]}
+    left = {r["document"]: r for r in pending(s.store, s.project)["filings"]}
+    all_metrics = progress(s.store, s.project, "AAPL")["metrics"]
+
+    for doc, row in drawn.items():
+        p_row = left.get(doc, {})
+        assert p_row.get("facts", False) is (row["facts"] == 0), doc
+        if row["sections"] is None:
+            assert "sections" not in p_row, f"{doc} is n/a on one side only"
+        else:
+            assert p_row.get("sections", False) is (row["sections"] == 0), doc
+        reached = set(row["metrics"])
+        assert set(p_row.get("metrics", [])) == set(all_metrics) - reached, doc
+
+
+def test_pending_narrows_to_one_filer_by_ticker(app):
+    from qanat.catalog import pending
+
+    s = app.app.state.qanat_session
+    a_document(s.store, "A26", "10-Q", "2026-08-01")
+
+    one = pending(s.store, s.project, filer="AAPL")
+    assert [r["document"] for r in one["filings"]] == ["A26"]
+    assert one["counts"] == pending(s.store, s.project)["counts"]
+
+
+def test_pending_says_which_corpus_line_is_missing(tmp_path):
+    """A refusal naming the line to add, not an empty list that reads as done."""
+    from qanat.catalog import CatalogError, pending
+    from qanat.project import load
+
+    root = build(tmp_path)
+    (root / "qanat.yaml").write_text(
+        (root / "qanat.yaml").read_text().replace(
+            "corpus: {documents: raw.documents, spans: normalized.spans, "
+            "facts: normalized.facts}", ""))
+    project, _root = load(str(root))
+    s = Store(str(root / "data" / "q.duckdb"))
+    try:
+        with pytest.raises(CatalogError) as exc:
+            pending(s, project)
+        assert "corpus: {documents:" in str(exc.value)
+    finally:
+        s.close()
+
+
+def test_a_project_with_no_spans_table_says_so_rather_than_false(tmp_path):
+    """The distinction `read_company` was fixed to make: not configured is not done."""
+    from qanat.catalog import pending
+    from qanat.project import load
+
+    root = build(tmp_path)
+    (root / "qanat.yaml").write_text(
+        (root / "qanat.yaml").read_text().replace(" spans: normalized.spans,", ""))
+    project, _root = load(str(root))
+    s = Store(str(root / "data" / "q.duckdb"))
+    try:
+        out = pending(s, project)
+        assert "corpus: {spans:" in out["sections_unavailable"]
+        assert all("sections" not in r for r in out["filings"])
+        assert out["counts"]["sections"] == 0
+    finally:
+        s.close()
+
+
+def test_the_pending_route_answers_what_the_service_answers(app):
+    from qanat.catalog import pending
+
+    s = app.app.state.qanat_session
+    a_document(s.store, "A26", "10-Q", "2026-08-01")
+
+    r = app.get("/api/pending")
+    assert r.status_code == 200, r.text
+    assert r.json()["counts"] == pending(s.store, s.project)["counts"]
+    one = app.get("/api/pending?filer=AAPL").json()
+    assert [x["document"] for x in one["filings"]] == ["A26"]
+
+
+def test_pending_reads_no_whole_table(app, monkeypatch):
+    """The corpus is the big thing here. Counting it must not pull it."""
+    from qanat import catalog
+
+    issued: list[str] = []
+    real = catalog.Store.query
+
+    def spy(self, sql, params=None):
+        issued.append(" ".join(str(sql).split()))
+        return real(self, sql, params)
+
+    monkeypatch.setattr(catalog.Store, "query", spy)
+    s = app.app.state.qanat_session
+    catalog.pending(s.store, s.project)
+
+    for sql in issued:
+        if "normalized__facts" in sql or "normalized__spans" in sql:
+            assert "DISTINCT CAST(document" in sql, sql
+        if "metrics__" in sql:
+            assert "DISTINCT" in sql and "date" in sql, sql
+
+
+# ---------------------------------------------------- the transform controls
+APP_JS = Path(__file__).resolve().parents[1] / "src" / "qanat" / "app" / "static" / "app.js"
+
+
+def test_the_ingest_page_no_longer_offers_a_transform_button():
+    """Two controls for one action, and this was the worse place for it.
+
+    Find & ingest cannot say what else in the project is still missing facts,
+    sections or metrics, so it could only ever offer a pass over everything.
+    """
+    js = APP_JS.read_text()
+    found = js[js.index("function drawFound"):js.index("async function holdings")]
+    assert "Run the transforms" not in found
+    assert '#/holdings' in found, "the next step is not named"
+
+
+def test_the_top_button_asks_only_for_what_is_pending():
+    """Never a whole re-parse from a page: that is a decision, not a button."""
+    js = APP_JS.read_text()
+    assert "{ pending: true }" in js
+    assert 'post("/api/run", {})' not in js, "a page asked for a whole pass"
+
+
+def test_the_page_reads_whether_there_is_anything_to_do(app):
+    """The button's state is the server's answer, not arithmetic in the page."""
+    js = APP_JS.read_text()
+    assert '"/api/pending"' in js
+    assert "/api/pending?filer=" in js
+    holdings = js[js.index("async function holdings"):js.index("async function removeFiling")]
+    assert "nothing to transform" in holdings
+
+
+def test_a_metric_control_appears_only_where_running_it_would_change_something():
+    """A filing with no value for a metric that is not behind anything has been
+    through it and simply has no number. That is `0 of 1`, not work pending."""
+    js = APP_JS.read_text()
+    assert "const stale = new Set(mine.stale || [])" in js
+    assert "(row.metrics || []).some((m) => stale.has(m))" in js
+
+
+def test_the_button_counts_two_kinds_of_work():
+    """Per-filing work and per-transform work are different questions."""
+    js = APP_JS.read_text()
+    assert "missing facts or sections" in js
+    assert "behind what it reads" in js
+    assert "const work = n || behind" in js
+
+
+def test_a_blocked_control_is_drawn_disabled_with_its_reason(app):
+    """A control is shown only where it can do something, and the server says where."""
+    js = APP_JS.read_text()
+    assert "(row.blocked || {})[kind]" in js
+    assert 'disabled title="${h(waiting)}"' in js
+
+
+def test_a_row_control_posts_a_kind_and_one_filing(app):
+    js = APP_JS.read_text()
+    assert "{ kind: b.dataset.kind, documents: [b.dataset.acc] }" in js
+    # The report of a pass survives the redraw the pass causes.
+    assert "LAST_PASS" in js
+
+
+def test_the_run_route_takes_a_kind_and_a_list_of_documents(app):
+    """The route's shape, held here; what it then does is in test_scoped_pass."""
+    r = app.post("/api/run", json={"kind": "sektions", "documents": ["A25"]})
+    assert r.status_code >= 400
+    assert "not a kind of transform" in r.text
+
+    bad = app.post("/api/run", json={"documents": "A25"})
+    assert bad.status_code == 400 and "list of accession" in bad.json()["detail"]
+
+
+def test_a_pass_over_nothing_pending_is_reported_as_such_over_http(app):
+    """The whole point of the button knowing: pressing it does not re-parse."""
+    r = app.post("/api/run", json={"pending": True})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["ok"] is True and body["results"] == []
+    assert body["note"] == "nothing was pending"
+
+
+# ------------------------------------------- the pages remember where you were
+def test_the_nav_resumes_a_page_instead_of_resetting_it():
+    """Four pages already keep their state in the URL; the nav threw it away.
+
+    `index.html` writes each link once and bare, so clicking one meant *go to
+    that page's empty state*. The browser's Back button always worked, which is
+    what says the router was never the problem.
+    """
+    js = APP_JS.read_text()
+    assert "const WHERE = {}" in js
+    assert 'if (WHERE[a.dataset.view]) a.href = WHERE[a.dataset.view];' in js
+    assert 'name !== "settings"' in js, "settings sends itself to #/settings/empty"
+
+
+def test_the_route_takes_the_query_off_before_the_path():
+    """`10-K/A` is a form, and a query read as path parts would break on it.
+
+    Asserted on the names rather than on the call, because a quoted JS separator
+    in this file reads to `test_no_call_anywhere_passes_text_alone_and_gets_ten_k_behaviour`
+    as a one-argument call to the section splitter. That guard is right to be
+    blunt; this test works around it rather than widening it.
+    """
+    js = APP_JS.read_text()
+    route = js[js.index("async function route()"):js.index("// ---- home")]
+    assert "const [path, query]" in route
+    assert "const [name, ...rest]" in route
+    assert route.index("const [path, query]") < route.index("const [name, ...rest]")
+
+
+def test_the_search_is_part_of_the_route_and_its_answer_is_kept():
+    js = APP_JS.read_text()
+    assert "const SEARCHES = new Map()" in js
+    filings = js[js.index("async function filings"):js.index("function drawFound")]
+    assert "location.hash = next" in filings, "the search is not written to the hash"
+    assert "SEARCHES.get(key)" in filings, "a known search is not drawn from memory"
+    assert "SEARCHES.delete(p.toString())" in filings, "Find must always ask again"
+
+
+def test_the_ticks_are_kept_and_a_landed_filing_stops_being_tickable():
+    js = APP_JS.read_text()
+    drawn = js[js.index("function drawFound"):js.index("// ---- what I hold")]
+    assert "mem.picked.has(f.accession)" in drawn
+    assert "mem.picked.add(c.dataset.acc)" in drawn
+    assert "f.ingested_here = true" in drawn, "the kept answer goes stale after an ingest"
+
+
 def test_a_filter_saved_on_the_page_is_the_one_mcp_lists(app):
     clauses = [{"metric": "pe", "op": "<", "value": 32}, {"metric": "roe", "op": ">", "value": 1}]
     saved = app.put("/api/filters/cheap", json={"clauses": clauses, "description": "d"})

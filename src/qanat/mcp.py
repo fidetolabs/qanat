@@ -886,19 +886,22 @@ def _stale_tables(s: Session, args: dict) -> Any:
       "one. Company, form and period in; accession, form, both dates, whether this project "
       "already holds it and an `ingestable` label out. Writes nothing and fetches no "
       "document, so this is the cheap call to open with. `form` is optional and "
-      "unrestricted -- the submissions index is uniform across every form a filer uses. "
-      "An empty list means that company filed none of those in that period, which is an "
-      "answer and not an error.",
+      "unrestricted -- the submissions index is uniform across every form a filer uses -- "
+      "and it takes one form or several, so a filer's 10-K and 10-Q history comes back as "
+      "one list. An empty list means that company filed none of those in that period, "
+      "which is an answer and not an error.",
       {"type": "object",
        "properties": {
            "companies": {"type": "array", "items": {"type": "string"},
                          "description": "tickers or CIKs. A CIK is the stable one"},
-           "form": {"type": "string",
-                    "description": "one form, e.g. 10-K, 10-Q, 8-K, 20-F. Omit for every form"},
+           "form": {"type": ["string", "array"], "items": {"type": "string"},
+                    "description": "one form, e.g. 10-K, or several, e.g. [10-K, 10-Q]. "
+                                   "Omit for every form"},
            "from": {"type": "string", "description": "earliest period, YYYY-MM-DD"},
            "to": {"type": "string", "description": "latest period, YYYY-MM-DD"},
            "limit": {"type": "integer", "default": 50,
-                     "description": "most rows per company, newest filed first"},
+                     "description": "most rows per company across the forms asked for, "
+                                    "newest filed first"},
        },
        "required": ["companies"]},
       scope="research")

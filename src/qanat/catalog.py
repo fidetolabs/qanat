@@ -11,6 +11,7 @@ the logic lives here and both doors call it.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from typing import Any
 
 from qanat.models import Project
@@ -180,24 +181,16 @@ def progress(store: Store, project: Project, filer: str,
     held = read_company(store, project, filer, limit=limit, concepts=0)
     who = held["filer"]
     ids = [str(x) for x in (who.get("cik"), who.get("ticker")) if x]
-    newest: dict[str, str | None] = {}
-    for mid in project.metric_ids():
-        ref = project.metric_ref(mid)
-        if store.table_info(ref) is None or not ids:
-            newest[mid] = None
-            continue
-        marks = ", ".join("?" for _ in ids)
-        got = store.query(
-            f"SELECT CAST(max(date) AS VARCHAR) AS d FROM {store.readable(ref)} "
-            f"WHERE CAST(subject AS VARCHAR) IN ({marks})", ids)
-        d = got["d"].iloc[0] if len(got) else None
-        newest[mid] = None if d is None or str(d) in ("NaT", "None", "nan") else str(d)[:10]
+    # **The metric rule lives in one place**, because `pending` asks the same
+    # question of the whole project and the two must not be able to disagree
+    # about whether a filing has reached a metric.
+    days = _metric_days(store, project)
 
     rows = []
     for f in held["filings"]:
         facts = int((f.get("facts") or {}).get("total") or 0)
         sections = f.get("sections")
-        reached = sorted(m for m, d in newest.items() if d and d >= f["filed"])
+        reached = _metrics_reached(days, ids, f["filed"])
         rows.append({
             "document": f["document"], "form": f["form"], "filed": f["filed"],
             "period_end": f["period_end"],
@@ -206,7 +199,268 @@ def progress(store: Store, project: Project, filer: str,
             "sections": None if sections is None else len(sections),
             "metrics": reached,
         })
-    return {"filer": who, "metrics": sorted(newest), "filings": rows}
+    return {"filer": who, "metrics": sorted(days), "filings": rows}
+
+
+def _corpus_ref(project: Project, which: str) -> str:
+    """Which table holds the project's documents, facts or spans.
+
+    **Named by the project, never guessed** -- the same rule `reading.py` and
+    `removal.py` follow, and the refusal names the line to add rather than the
+    table that is missing.
+    """
+    corpus = project.corpus
+    ref = getattr(corpus, which, "") if corpus else ""
+    if not ref:
+        raise CatalogError(
+            f"this project does not say which table holds its {which}. "
+            f"Add `corpus: {{{which}: <stage.table>}}` to qanat.yaml.")
+    return ref
+
+
+def _column(store: Store, ref: str, column: str) -> bool:
+    info = store.table_info(ref)
+    return bool(info) and column in {c for c, _ in info.columns}
+
+
+def _documents_with_a_row(store: Store, ref: str,
+                          only: list[str] | None = None) -> set[str]:
+    """Which documents this table holds anything for.
+
+    **One row per document, never the rows themselves.** The corpus is the big
+    thing here, and a page asking *what is left to do* must not pull it to count
+    it.
+    """
+    if not store.exists(ref) or not _column(store, ref, "document"):
+        return set()
+    sql = f"SELECT DISTINCT CAST(document AS VARCHAR) AS d FROM {store.readable(ref)}"
+    params: list[Any] = []
+    if only is not None:
+        if not only:
+            return set()
+        sql += f" WHERE CAST(document AS VARCHAR) IN ({', '.join('?' for _ in only)})"
+        params = list(only)
+    got = store.query(sql, params) if params else store.query(sql)
+    return {str(x) for x in got["d"]}
+
+
+def _metric_days(store: Store, project: Project) -> dict[str, set[tuple[str, str]]]:
+    """Per metric, every `(subject, date)` it holds a row for.
+
+    **The join `removal.py` already makes.** A metric row is keyed by subject and
+    date and names no filing, so this pair is the only thing that ties one to a
+    filing -- and it is what `removal` resolves to say which metric values a
+    removal takes with it. One aggregate per metric table, never a whole table.
+    """
+    out: dict[str, set[tuple[str, str]]] = {}
+    for mid in project.metric_ids():
+        ref = project.metric_ref(mid)
+        days: set[tuple[str, str]] = set()
+        if ref and store.table_info(ref) is not None:
+            got = store.query(
+                f"SELECT DISTINCT CAST(subject AS VARCHAR) AS s, "
+                f"CAST(date AS VARCHAR) AS d FROM {store.readable(ref)}")
+            for r in got.itertuples():
+                if r.d is not None and str(r.d) not in ("NaT", "None", "nan"):
+                    days.add((str(r.s), str(r.d)[:10]))
+        out[mid] = days
+    return out
+
+
+def _metrics_reached(days: dict[str, set[tuple[str, str]]], subjects: Iterable[str],
+                     filed: str) -> list[str]:
+    """Which metrics hold a row for this filing.
+
+    **One rule, read by `progress` and by `pending`**, and a strict one: the
+    metric has a row at this filing's own date, not merely a newer one for the
+    same filer.
+
+    It used to ask whether the filer had a value dated at or after this day --
+    *the value a read as of that day would see.* That sentence is true and it is
+    not what the column beside `Facts` and `Sections` means: **one newer filing
+    marked every older one done**, including filings nothing had parsed. Worse,
+    `pending` read the same answer to decide whether the metric had work, so an
+    older filing's facts could land and the metric never ran over them.
+    """
+    ids = [s for s in subjects if s]
+    day = str(filed)[:10]
+    return sorted(mid for mid, held in days.items()
+                  if any((s, day) in held for s in ids))
+
+
+def stale(store: Store, project: Project) -> list[str]:
+    """Which transforms have been overtaken by something they read.
+
+    **Asked of the run log, not of the rows.** `table_info().updated_at` is
+    `max(ended_at)` over the successful executions that wrote a table, so this is
+    *has anything I read been written since I last ran* -- which is the question,
+    and which catches a filing backfilled into the middle of a range.
+
+    `freshness` is the other one and stays: it compares the newest **day** each
+    side holds, which answers *is the tail current* and is blind to a backfill,
+    because adding an older filing moves neither maximum.
+    """
+    def wrote(ref: str) -> str | None:
+        info = store.table_info(ref)
+        return info.updated_at if info else None
+
+    out = []
+    for s in project.transform_job_definitions:
+        mine = [d for d in (wrote(w) for w in s.writes) if d]
+        theirs = [d for d in (wrote(r) for r in s.reads) if d]
+        # Never written at all, with an input that has been: it has work.
+        if theirs and (not mine or max(mine) < max(theirs)):
+            out.append(s.id)
+    return out
+
+
+def _metrics_wait_on(project: Project) -> list[str]:
+    """Which of the corpus kinds the metric transforms read.
+
+    **A metric reads facts, and that is the project's graph rather than a fact
+    about metrics.** Read off the transforms' own `reads` against the tables the
+    project names as its corpus, so a project whose metrics read something else
+    is not told it is waiting on facts.
+    """
+    from qanat.runner import _what_it_is
+
+    corpus = project.corpus
+    named = {(getattr(corpus, which, "") or ""): kind
+             for which, kind in (("facts", "facts"), ("spans", "sections"))} if corpus else {}
+    out: list[str] = []
+    for s in project.transform_job_definitions:
+        if _what_it_is(project, s)[0] != "metric":
+            continue
+        for ref in s.reads:
+            kind = named.get(ref)
+            if kind and kind not in out:
+                out.append(kind)
+    return out
+
+
+def pending(store: Store, project: Project,
+            filer: str | None = None) -> dict[str, Any]:
+    """Which held filings are missing facts, sections or metrics.
+
+    **Nothing else in Qanat could say what is left to do.** `progress` answers it
+    one filer at a time and is the page's drawing; this answers it for the
+    project, which is what a button deciding whether to offer a pass needs, and
+    what a scoped pass needs in order to have a scope.
+
+    **The three rules are `progress`'s rules**, so the two cannot disagree about
+    whether a filing has got somewhere:
+
+    - **facts** -- pending when the facts table holds no row for the document.
+    - **sections** -- pending when the spans table holds none *and* the form has
+      a section vocabulary. A form without one is **n/a, not pending**: an 8-K
+      has no sections to find, and counting it as work would mean the button
+      never goes quiet.
+    - **metrics** -- pending, per metric, when no value exists for the filer
+      dated on or after the day the filing was filed.
+    """
+    from qanat.reading import resolve_filer
+    from qanat.sections import vocabulary
+
+    docs = _corpus_ref(project, "documents")
+    mids = project.metric_ids()
+    empty = {"counts": {"facts": 0, "sections": 0, "metrics": 0, "filings": 0},
+             "metrics": mids, "filings": []}
+    if not store.exists(docs):
+        return empty
+
+    ids_for: dict[str, set[str]] = {}
+    where, params = "", []
+    if filer:
+        who = resolve_filer(store, project, filer)
+        where = "WHERE CAST(entity AS VARCHAR) = ?"
+        params = [who["cik"]]
+        ids_for[str(who["cik"])] = {str(x) for x in (who.get("cik"), who.get("ticker")) if x}
+
+    # The same guards `reading.py` uses: a corpus is free not to carry a form or a
+    # ticker, and a column that is not there is null rather than a crash.
+    form_col = ("CAST(doc_type AS VARCHAR)" if _column(store, docs, "doc_type")
+                else "CAST(NULL AS VARCHAR)")
+    ticker_col = ("json_extract_string(source_keys, '$.ticker')"
+                  if _column(store, docs, "source_keys") else "CAST(NULL AS VARCHAR)")
+    held = store.query(
+        f"""SELECT CAST(id AS VARCHAR) AS document,
+                   CAST(entity AS VARCHAR) AS filer,
+                   {form_col} AS form,
+                   CAST(published_at AS VARCHAR) AS filed,
+                   {ticker_col} AS ticker
+            FROM {store.readable(docs)} {where}
+            ORDER BY published_at DESC""",
+        params)
+    if not len(held):
+        return empty
+
+    only = [str(x) for x in held["document"]] if filer else None
+    has_facts = _documents_with_a_row(store, _corpus_ref(project, "facts"), only)
+
+    # A project that declares no spans table cannot be asked about sections. Said
+    # as a missing key and a reason, never as `false` -- which is the distinction
+    # `read_company` was fixed to make in 0.12.0.
+    spans_note: str | None = None
+    has_spans: set[str] = set()
+    try:
+        has_spans = _documents_with_a_row(store, _corpus_ref(project, "spans"), only)
+    except CatalogError as exc:
+        spans_note = str(exc)
+
+    days = _metric_days(store, project)
+    waits_on = _metrics_wait_on(project)
+    # **What has work to do, asked per transform.** A metric is not per-filing:
+    # its rows are keyed by subject and date, and whether it should run again is
+    # a question about the run log, not about any one filing.
+    behind = stale(store, project)
+
+    rows, counts = [], {"facts": 0, "sections": 0, "filings": 0,
+                        "stale": len(behind)}
+    for r in held.itertuples():
+        doc, filed = str(r.document), str(r.filed)[:10]
+        subjects = {str(x) for x in (r.filer, r.ticker) if x and str(x) != "None"}
+        row: dict[str, Any] = {"document": doc, "filer": str(r.filer),
+                               "ticker": None if not r.ticker else str(r.ticker),
+                               "form": None if not r.form else str(r.form),
+                               "filed": filed}
+
+        row["facts"] = doc not in has_facts
+        # n/a is a form with no vocabulary, and it gets no key at all.
+        if spans_note is None and vocabulary(row["form"]):
+            row["sections"] = doc not in has_spans
+        reached = set(_metrics_reached(days, subjects, filed))
+        row["metrics"] = [mid for mid in mids if mid not in reached]
+
+        # **What this filing cannot be asked for yet, and why.** A metric reads
+        # facts, so asking for one filing's metrics before its facts are parsed
+        # runs a formula over rows that are not there -- which reports `ok` and
+        # no rows, and leaves the mark where it was. Pending stays true, because
+        # the value genuinely does not exist and a whole pass still has to do it.
+        blocked = {}
+        if row["metrics"]:
+            waiting = [k for k in waits_on if row.get(k) is True]
+            if waiting:
+                # Both kind names are already plural, so the verb never varies.
+                blocked["metrics"] = (
+                    f"this filing's {' and '.join(waiting)} are not parsed yet")
+        if blocked:
+            row["blocked"] = blocked
+
+        counts["facts"] += int(row["facts"])
+        counts["sections"] += int(row.get("sections", False))
+        # **A filing is listed for what it is missing of its own.** Its metrics
+        # are reported either way, because the mark on the page is per filing --
+        # but a metric that has already run and found nothing here is not work,
+        # or the button would never go quiet.
+        if row["facts"] or row.get("sections") or (row["metrics"] and behind):
+            counts["filings"] += 1
+            rows.append(row)
+
+    out: dict[str, Any] = {"counts": counts, "metrics": mids, "stale": behind,
+                           "filings": rows}
+    if spans_note:
+        out["sections_unavailable"] = spans_note
+    return out
 
 
 def executions(store: Store, limit: int = 30) -> dict[str, Any]:

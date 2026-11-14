@@ -323,8 +323,11 @@ def mount(app: FastAPI, workspace: Any, scope: str) -> None:
                      if c.strip()]
         if not companies:
             return _json({"detail": "name at least one company: a ticker or a CIK"}, 400)
+        # Comma-separated, the same spelling `companies` on this endpoint already
+        # uses. A page posting two lists should not have two ways of writing one.
+        forms = [f.strip() for f in str(q(request, "form", "")).split(",") if f.strip()]
         return await call("find", lambda: svc(
-            s.store, s.project, companies, form=q(request, "form"),
+            s.store, s.project, companies, form=forms or None,
             frm=q(request, "from"), to=q(request, "to"),
             limit=int(q(request, "limit", 50)), root=s.root))
 
@@ -344,10 +347,18 @@ def mount(app: FastAPI, workspace: Any, scope: str) -> None:
         from qanat.runner import run
 
         b = await body(request)
+        docs = b.get("documents")
+        if docs is not None and not isinstance(docs, list):
+            return _json({"detail": "`documents` is a list of accession numbers"}, 400)
         # The page transforms what has landed; it does not re-poll every feed.
+        # `pending` narrows that to the filings that are missing something, which
+        # is the only pass the top button offers; `documents` is one row's control.
         return await call("run", lambda: run(
             s.store, s.project, s.root, definition=b.get("definition") or None,
-            ingest=bool(b.get("ingest"))), writes=True)
+            ingest=bool(b.get("ingest")),
+            documents=None if docs is None else [str(d) for d in docs],
+            pending=bool(b.get("pending")),
+            kind=b.get("kind") or None), writes=True)
 
     # ---- what is held -----------------------------------------------------------
     @app.get("/api/companies")
@@ -364,6 +375,13 @@ def mount(app: FastAPI, workspace: Any, scope: str) -> None:
 
         return await call("progress", lambda: progress(
             s.store, s.project, filer, limit=int(q(request, "limit", 20))))
+
+    @app.get("/api/pending")
+    async def pending_(request: Request):  # type: ignore[no-untyped-def]
+        from qanat.catalog import pending as svc
+
+        return await call("pending", lambda: svc(
+            s.store, s.project, filer=q(request, "filer")))
 
     @app.get("/api/executions")
     async def executions(request: Request):  # type: ignore[no-untyped-def]

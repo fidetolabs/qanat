@@ -297,6 +297,91 @@ def test_an_eight_k_is_found_by_its_filing_date_not_its_period(project, edgar):
     assert out["filings"][0]["period_end"] is None
 
 
+# -------------------------------------------- find, over several forms (T-01)
+def test_one_search_takes_several_forms(project, edgar):
+    """A filer's history is the 10-K and the 10-Q together.
+
+    One at a time meant two searches and two result tables, each sorted inside
+    itself, which cannot be read as one history.
+    """
+    p, store, _root = project
+    out = filings.find(store, p, ["AAPL"], form=["10-K", "10-Q"])
+    assert {r["form"] for r in out["filings"]} == {"10-K", "10-Q"}
+    assert out["found"] == 4, "three 10-Ks and one 10-Q"
+    assert out["forms"] == ["10-K", "10-Q"]
+    # `form` is what was asked; `forms` is what came back. Two questions.
+    assert out["form"] == ["10-K", "10-Q"]
+
+    filed = [r["filed"] for r in out["filings"]]
+    assert filed == sorted(filed, reverse=True), "one history, newest first"
+
+
+def test_one_form_as_a_string_still_works(project, edgar):
+    """The shape every existing caller passes."""
+    p, store, _root = project
+    one = filings.find(store, p, ["AAPL"], form="10-K")
+    assert {r["form"] for r in one["filings"]} == {"10-K"}
+    assert one["found"] == 3
+    assert one["form"] == ["10-K"]
+    listed = filings.find(store, p, ["AAPL"], form=["10-K"])
+    assert [r["accession"] for r in listed["filings"]] == \
+        [r["accession"] for r in one["filings"]]
+
+
+def test_no_form_ticked_means_every_form_and_not_none(project, edgar):
+    """"I selected nothing" is "do not filter", never "return nothing"."""
+    p, store, _root = project
+    every = filings.find(store, p, ["AAPL"])
+    assert filings.find(store, p, ["AAPL"], form=[])["found"] == every["found"]
+    assert filings.find(store, p, ["AAPL"], form=["", "  "])["found"] == every["found"]
+    assert every["found"] == len(FILINGS)
+
+
+def test_a_form_is_trimmed_upper_cased_and_asked_for_once(project, edgar):
+    p, store, _root = project
+    out = filings.find(store, p, ["AAPL"], form=[" 10-k ", "10-K", "10-q"])
+    assert out["form"] == ["10-K", "10-Q"], "de-duplicated, in the order asked"
+    assert out["found"] == 4, "asking for one form twice does not return it twice"
+
+
+def test_an_unknown_form_beside_a_real_one_is_an_answer_not_an_error(project, edgar):
+    p, store, _root = project
+    out = filings.find(store, p, ["AAPL"], form=["10-Q", "N-CSR"])
+    assert out["found"] == 1 and out["filings"][0]["form"] == "10-Q"
+
+
+def test_limit_is_per_company_across_the_forms_and_not_per_form(project, edgar):
+    """What the caller wants back is one filer's history.
+
+    A per-form cap would cut it at a different date for each form -- two 10-Ks
+    back to 2025-11 beside two 10-Qs back to 2020 is not a history.
+    """
+    p, store, _root = project
+    out = filings.find(store, p, ["AAPL"], form=["10-K", "10-Q"], limit=2)
+    assert out["found"] == 2
+    assert [r["accession"] for r in out["filings"]] == [
+        "0000320193-25-000012", "0000320193-25-000001"], "the newest two, both 10-K"
+
+
+def test_widening_the_picker_does_not_widen_what_may_be_ingested(project, edgar):
+    """Finding is unrestricted and ingesting is not, and that line must not blur."""
+    p, store, _root = project
+    out = filings.find(store, p, ["AAPL"], form=["10-K", "8-K"])
+    by_form = {r["form"]: r for r in out["filings"]}
+    assert by_form["10-K"]["pile"] == out["ingested_pile"]
+    assert by_form["8-K"]["pile"] != out["ingested_pile"]
+    assert by_form["8-K"]["ingestable"] == "cover_only"
+
+
+def test_the_forms_are_normalised_without_a_project_or_a_network():
+    assert filings._wanted_forms(None) is None
+    assert filings._wanted_forms([]) is None
+    assert filings._wanted_forms("") is None
+    assert filings._wanted_forms("10-k") == ["10-K"]
+    assert filings._wanted_forms(["10-q", " 10-K "]) == ["10-Q", "10-K"]
+    assert filings._wanted_forms(("10-K", "10-K")) == ["10-K"]
+
+
 # ------------------------------------------------------------------ ingest
 def test_only_pile_one_lands(project, edgar):
     p, store, root = project

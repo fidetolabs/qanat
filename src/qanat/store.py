@@ -1341,6 +1341,44 @@ class Store:
                 after = self._scalar(f'SELECT count(*) FROM {self._q(name)}')
         return int(before - after)
 
+    def replace_rows_for(self, ref: str, df: pd.DataFrame, column: str,
+                         values: Sequence[Any]) -> int:
+        """Land `df` as this table's rows for `values`, leaving every other row alone.
+
+        **The write a scoped pass needs, and the reason it is not `mode=replace`.**
+        A transform over three filings used to rebuild the whole table from the
+        three filings' rows, which meant the other forty were either lost or
+        rewritten. Rewritten is what actually happened, because the pass read
+        every document -- and that is the cost this exists to remove: the rows an
+        earlier pass served are not touched at all.
+
+        **It is not the clock deleting anything.** `delete_where` is narrow
+        because a cadence may not remove rows; this is narrower still. It removes
+        only the rows for the documents the caller named, and it replaces them in
+        the same breath with the rows just computed for those same documents. A
+        schedule fires an unscoped pass and never reaches here.
+
+        The removal and the write go under one lock, so no reader sees the gap.
+        """
+        ids = [str(v) for v in values]
+        if not ids:
+            return 0
+        with self._lock:
+            if not self.exists(ref):
+                # Nothing to make room in: the first pass has to make the table.
+                return self.write(ref, df, mode="replace")
+            if column not in {c for c, _ in (self.table_info(ref).columns
+                                             if self.table_info(ref) else [])}:
+                raise KeyError(
+                    f"'{ref}' has no '{column}' column, so a pass over named "
+                    f"documents cannot say which of its rows to replace. Either "
+                    f"carry '{column}' on it, or run this transform unscoped.")
+            marks = ", ".join(sql_literal(i) for i in ids)
+            self.delete_where(ref, f'CAST("{_ident(column)}" AS VARCHAR) IN ({marks})')
+            if df is None or not len(df):
+                return 0
+            return self.write(ref, df, mode="append")
+
     def _widen(self, name: str, ref: str, have: list[str]) -> None:
         """Make room for what is arriving, instead of rounding it away.
 
