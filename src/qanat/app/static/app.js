@@ -330,13 +330,33 @@ async function refreshHeader() {
 // ---- routing -------------------------------------------------------------------
 const VIEWS = { "": home, filings, holdings, metrics, filters, tables, pipeline, settings };
 
+//: Where each page last was, for as long as this page is open. **Not storage:**
+//: where you were five minutes ago is state, and where you were last Tuesday is a
+//: preference nobody asked for. A reload starts clean, which is what a reload means.
+const WHERE = {};
+
+// **A route is `#/<page>/<rest…>` and may carry a query**, which is how Find &
+// ingest keeps a search. The `?` is split off before the `/`, so a value holding
+// a slash -- `10-K/A` -- cannot be read as another path part.
 async function route() {
-  const [name, ...rest] = location.hash.replace(/^#\/?/, "").split("/");
-  document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("on", a.dataset.view === name));
+  const [path, query] = location.hash.replace(/^#\/?/, "").split("?");
+  const [name, ...rest] = path.split("/");
+  // **The nav resumes a page rather than resetting it.** Its links are written
+  // bare in index.html, which is right before a page has been visited and wrong
+  // after: clicking one used to mean "go to that page's empty state". Settings is
+  // left alone -- it sends itself to #/settings/empty when there is no project,
+  // and remembering that would misdirect a person who has since made one.
+  if (name && name !== "settings") WHERE[name] = location.hash;
+  document.querySelectorAll("nav a").forEach((a) => {
+    a.classList.toggle("on", a.dataset.view === name);
+    if (WHERE[a.dataset.view]) a.href = WHERE[a.dataset.view];
+  });
   const view = $("#view");
   view.innerHTML = `<p class="muted">Loading…</p>`;
-  try { await (VIEWS[name] || home)(view, rest.map(decodeURIComponent)); }
-  catch (e) { view.innerHTML = `<p class="err">${h(e.message)}</p>`; }
+  try {
+    await (VIEWS[name] || home)(view, rest.map(decodeURIComponent),
+                                new URLSearchParams(query || ""));
+  } catch (e) { view.innerHTML = `<p class="err">${h(e.message)}</p>`; }
 }
 
 // ---- home ----------------------------------------------------------------------
@@ -371,18 +391,33 @@ async function home(view) {
 // nothing" is "do not filter", never "return nothing".
 const FORMS = ["10-K", "10-Q", "8-K", "10-K/A"];
 
-async function filings(view) {
+//: Searches this page has already made, and which filings were ticked in each.
+//: **Keyed by the query, which is also what the address bar says**, so coming
+//: back to a search draws what EDGAR already answered instead of asking again --
+//: it is rate-limited, and going back and forth is the whole point of the page.
+//: A reload clears this and the hash survives, so the search runs again: a reload
+//: is the one gesture that means *get this again*.
+const SEARCHES = new Map();
+
+// **The search is part of the route.** It was the one page keeping nothing, so
+// leaving it lost the search, the rows EDGAR answered with, and the ticks -- and
+// the Back button could not bring them back either, because there was nothing in
+// the history to come back to.
+async function filings(view, _rest, q) {
+  const key = q.toString();
+  const forms = (q.get("form") || "").split(",").filter(Boolean);
   view.innerHTML = `
     <h1>Find &amp; ingest</h1>
     <p class="lede">See what EDGAR holds, then take the filings you pick. Every form is found; only 10-K and 10-Q can be ingested.</p>
     <form class="row card" id="f">
-      <input name="companies" placeholder="AAPL, MSFT or a CIK" size="28" required>
-      <span class="forms" title="tick none for every form">${FORMS.map((f) => `<label><input type="checkbox" name="form" value="${h(f)}">${h(f)}</label>`).join("")}</span>
-      <input name="from" type="date" title="from"> <input name="to" type="date" title="to">
+      <input name="companies" placeholder="AAPL, MSFT or a CIK" size="28" required value="${h(q.get("companies") || "")}">
+      <span class="forms" title="tick none for every form">${FORMS.map((f) => `<label><input type="checkbox" name="form" value="${h(f)}" ${forms.includes(f) ? "checked" : ""}>${h(f)}</label>`).join("")}</span>
+      <input name="from" type="date" title="from" value="${h(q.get("from") || "")}">
+      <input name="to" type="date" title="to" value="${h(q.get("to") || "")}">
       <button ${lock("find")}>Find</button>
     </form>
     <div id="out"></div>`;
-  $("#f").onsubmit = async (ev) => {
+  $("#f").onsubmit = (ev) => {
     ev.preventDefault();
     // `form` arrives once per ticked box. The endpoint reads it comma-separated,
     // the same spelling `companies` beside it uses, so the two are joined here.
@@ -391,14 +426,30 @@ async function filings(view) {
     fd.delete("form");
     const p = new URLSearchParams([...fd].filter(([, v]) => v));
     if (picked.length) p.set("form", picked.join(","));
-    const out = $("#out");
-    out.innerHTML = `<p class="muted">Asking EDGAR…</p>`;
-    try { drawFound(out, await api(`/api/filings/find?${p}`)); } catch (e) { out.innerHTML = `<p class="err">${h(e.message)}</p>`; }
+    // **Find always asks again**, and only coming back to the page reuses an
+    // answer. Pressing the button is a request for the current state of EDGAR.
+    SEARCHES.delete(p.toString());
+    const next = `#/filings${p.toString() ? `?${p}` : ""}`;
+    if (location.hash === next) route(); else location.hash = next;
   };
+  if (!q.get("companies")) return;
+
+  const out = $("#out");
+  const held = SEARCHES.get(key);
+  if (held) return drawFound(out, held.r, key);
+  out.innerHTML = `<p class="muted">Asking EDGAR…</p>`;
+  try {
+    const r = await api(`/api/filings/find?${key}`);
+    SEARCHES.set(key, { r, picked: new Set() });
+    drawFound(out, r, key);
+  } catch (e) { out.innerHTML = `<p class="err">${h(e.message)}</p>`; }
 }
 
-function drawFound(out, r) {
+// **The ticks are kept beside the answer.** On a long result list they are the
+// only part the person did by hand, and a re-search cannot restore them.
+function drawFound(out, r, key) {
   if (!r.filings.length) { out.innerHTML = `<p class="empty">Nothing filed for that in that period.</p>`; return; }
+  const mem = SEARCHES.get(key) || { picked: new Set() };
   out.innerHTML = `
     <div class="card">
       <div class="row"><b>${r.found} found</b><span class="muted">${h(r.ingestable_note || "")}</span></div>
@@ -406,19 +457,29 @@ function drawFound(out, r) {
       ${r.filings.map((f, i) => {
         const can = f.pile === r.ingested_pile;
         const held = f.ingested_here;
-        return `<tr><td>${can && !held ? `<input type="checkbox" data-i="${i}">` : ""}</td>
+        return `<tr><td>${can && !held ? `<input type="checkbox" data-i="${i}" data-acc="${h(f.accession)}" ${mem.picked.has(f.accession) ? "checked" : ""}>` : ""}</td>
           <td>${h(f.company)} <span class="muted">${h(f.company_name || "")}</span></td><td>${h(f.form)}</td>
           <td class="mono">${h(f.filed)}</td><td class="mono">${h(f.period_end || "—")}</td>
           <td>${mark(can, can ? "yes" : "not today")} <span class="muted">${h(f.ingestable)}</span></td><td>${mark(held, held ? "held" : "—")}</td></tr>`;
       }).join("")}</table>
       <div class="row" style="margin-top:12px"><button id="go" ${lock("ingest")}>Ingest selected</button><span id="res" class="muted"></span></div>
     </div>`;
+  out.querySelectorAll("input[type=checkbox]").forEach((c) => {
+    c.onchange = () => (c.checked ? mem.picked.add(c.dataset.acc) : mem.picked.delete(c.dataset.acc));
+  });
   $("#go").onclick = async () => {
     const picked = [...out.querySelectorAll("input[type=checkbox]:checked")].map((c) => r.filings[c.dataset.i]);
     if (!picked.length) return toast("Pick at least one filing.", true);
     $("#go").disabled = true; $("#res").textContent = `Ingesting ${picked.length}…`;
     try {
       const done = await post("/api/filings/ingest", { filings: picked.map((f) => ({ company: f.company, accession: f.accession })) });
+      // **The kept answer is corrected rather than thrown away.** A filing that
+      // landed is held now, and its checkbox is gone, so coming back to this
+      // search must not show it tickable again -- and must not re-ask EDGAR to
+      // find that out.
+      const landed = new Set(done.filings.filter((x) => x.ingested).map((x) => x.accession));
+      r.filings.forEach((f) => { if (landed.has(f.accession)) f.ingested_here = true; });
+      landed.forEach((acc) => mem.picked.delete(acc));
       $("#res").innerHTML = `${done.landed} landed, ${done.refused} refused` +
         done.filings.filter((x) => !x.ingested).map((x) => `<div class="err">${h(x.accession)}: ${h(x.reason)}</div>`).join("");
       toast(`${done.landed} filing(s) landed`);

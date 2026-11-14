@@ -424,6 +424,52 @@ def test_a_pass_over_nothing_pending_is_reported_as_such_over_http(app):
     assert body["note"] == "nothing was pending"
 
 
+# ------------------------------------------- the pages remember where you were
+def test_the_nav_resumes_a_page_instead_of_resetting_it():
+    """Four pages already keep their state in the URL; the nav threw it away.
+
+    `index.html` writes each link once and bare, so clicking one meant *go to
+    that page's empty state*. The browser's Back button always worked, which is
+    what says the router was never the problem.
+    """
+    js = APP_JS.read_text()
+    assert "const WHERE = {}" in js
+    assert 'if (WHERE[a.dataset.view]) a.href = WHERE[a.dataset.view];' in js
+    assert 'name !== "settings"' in js, "settings sends itself to #/settings/empty"
+
+
+def test_the_route_takes_the_query_off_before_the_path():
+    """`10-K/A` is a form, and a query read as path parts would break on it.
+
+    Asserted on the names rather than on the call, because a quoted JS separator
+    in this file reads to `test_no_call_anywhere_passes_text_alone_and_gets_ten_k_behaviour`
+    as a one-argument call to the section splitter. That guard is right to be
+    blunt; this test works around it rather than widening it.
+    """
+    js = APP_JS.read_text()
+    route = js[js.index("async function route()"):js.index("// ---- home")]
+    assert "const [path, query]" in route
+    assert "const [name, ...rest]" in route
+    assert route.index("const [path, query]") < route.index("const [name, ...rest]")
+
+
+def test_the_search_is_part_of_the_route_and_its_answer_is_kept():
+    js = APP_JS.read_text()
+    assert "const SEARCHES = new Map()" in js
+    filings = js[js.index("async function filings"):js.index("function drawFound")]
+    assert "location.hash = next" in filings, "the search is not written to the hash"
+    assert "SEARCHES.get(key)" in filings, "a known search is not drawn from memory"
+    assert "SEARCHES.delete(p.toString())" in filings, "Find must always ask again"
+
+
+def test_the_ticks_are_kept_and_a_landed_filing_stops_being_tickable():
+    js = APP_JS.read_text()
+    drawn = js[js.index("function drawFound"):js.index("// ---- what I hold")]
+    assert "mem.picked.has(f.accession)" in drawn
+    assert "mem.picked.add(c.dataset.acc)" in drawn
+    assert "f.ingested_here = true" in drawn, "the kept answer goes stale after an ingest"
+
+
 def test_a_filter_saved_on_the_page_is_the_one_mcp_lists(app):
     clauses = [{"metric": "pe", "op": "<", "value": 32}, {"metric": "roe", "op": ">", "value": 1}]
     saved = app.put("/api/filters/cheap", json={"clauses": clauses, "description": "d"})

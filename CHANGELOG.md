@@ -72,6 +72,27 @@ because n/a is not work to do. A running control becomes a spinner, the row's ot
 quiet, and when it ends the page is redrawn **from the server**: a count the page worked out itself
 is a count that can be wrong.
 
+### The pages remember where you were
+
+**Leaving a page and coming back through the nav used to throw away everything you had done on it.**
+Search a ticker on Find & ingest, look at What I hold, come back: an empty form. Pick a company,
+visit Metrics, come back: nothing picked.
+
+Four of the pages already kept their state in the URL — `#/holdings/0000320193`, `#/metrics/pe`,
+`#/filters/cheap`, `#/tables/normalized.facts` — and the browser's own Back button always restored
+them, which is what says the router was never the problem. **The nav was.** Its links are written
+once and bare in `index.html`, so clicking one meant *go to that page's empty state*. They are now
+rewritten on every route to point at where that page last was. Settings is left alone, because it
+sends itself to `#/settings/empty` when there is no project.
+
+**And Find & ingest kept nothing at all**, so there was nothing to come back to even with a correct
+link. The search is part of the route now — `#/filings?companies=AAPL&form=10-K,10-Q` — which gives
+it a Back button, a reload and a shareable link like every other page. Its answer and **the filings
+ticked for ingest** are held in the page's memory keyed by that query, so returning draws what EDGAR
+already said and asks nothing: the SEC is rate-limited and going back and forth is the point of the
+page. Pressing Find always asks again. A reload clears the memory and keeps the hash, so the search
+re-runs — a reload is the one gesture that means *get this again*.
+
 ### One search, several form types
 
 `find_filings` and `GET /api/filings/find` take one form or several, so a filer's 10-K and 10-Q
