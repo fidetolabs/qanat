@@ -62,6 +62,7 @@ from __future__ import annotations
 import gzip
 import json
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -666,12 +667,32 @@ def _in_window(row: dict, frm: str | None, to: str | None) -> bool:
 
 
 # -------------------------------------------------------------------- find
+def _wanted_forms(form: Any) -> list[str] | None:
+    """The forms asked for, upper-cased and de-duplicated, or None for every form.
+
+    **One form or several, and the caller picks the spelling.** A filer's history
+    is the 10-K and the 10-Q together, so asking one at a time meant two searches
+    and two result tables that could not be read as one history. A string is one
+    form; a list is several; an empty list, like `None`, is every form, because
+    *"I selected nothing"* means *"do not filter"* and not *"return nothing"*.
+    """
+    if form is None:
+        return None
+    items = [form] if isinstance(form, str) else list(form)
+    out: list[str] = []
+    for item in items:
+        name = str(item).strip().upper()
+        if name and name not in out:
+            out.append(name)
+    return out or None
+
+
 def find(
     store: Store,
     project: Project,
     companies: list[str],
     *,
-    form: str | None = None,
+    form: str | Sequence[str] | None = None,
     frm: str | None = None,
     to: str | None = None,
     limit: int = 50,
@@ -687,9 +708,14 @@ def find(
     `form` is optional and unrestricted, because the submissions index is uniform
     across every form a filer uses. What is not uniform is whether anything can be
     parsed out of the result, which is the `ingestable` field.
+
+    **It takes one form or several.** `limit` keeps its meaning across them: the
+    newest `limit` filings per company, over whichever forms were asked for -- not
+    `limit` of each, because what the caller wants back is one filer's history and
+    a per-form cap would cut it at a different date for each form.
     """
     src = _sec_definition(project)
-    wanted = str(form).strip().upper() if form else None
+    wanted = _wanted_forms(form)
     try:
         ref = documents_table(project)
     except FilingsError:
@@ -707,7 +733,7 @@ def find(
             company, filings = sec.submissions(cik, client, throttle)
             mine = [
                 f for f in filings
-                if (not wanted or str(f.get("form", "")).upper() == wanted)
+                if (not wanted or str(f.get("form", "")).upper() in wanted)
                 and _in_window(f, frm, to)
             ]
             mine.sort(key=lambda f: f.get("filingDate", ""), reverse=True)
@@ -734,6 +760,9 @@ def find(
     forms = sorted({r["form"] for r in rows})
     return {
         "companies": resolved,
+        # `form` is what was asked -- a list, or null for every form. `forms` below
+        # is what came back. They are different questions and a caller comparing
+        # them is how "I asked for a 10-Q and this filer has none" gets answered.
         "form": wanted,
         "from": frm,
         "to": to,

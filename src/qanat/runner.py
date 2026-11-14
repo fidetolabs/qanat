@@ -18,6 +18,7 @@ import json
 import random
 import re
 import traceback
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -51,7 +52,8 @@ def _record_applied(store: Store, root: Path, definition: Definition) -> None:
 
 def _open(store: Store, definition: Definition, kind: str, targets: list[str],
           root: Path, scheduled_for: Any = None,
-          schedule_id: str | None = None) -> tuple[int, int]:
+          schedule_id: str | None = None,
+          only_documents: Sequence[str] | None = None) -> tuple[int, int]:
     """The job for this instant, and a fresh execution of it.
 
     `scheduled_for` unset means now, which is the ad-hoc path: each call is its
@@ -68,7 +70,16 @@ def _open(store: Store, definition: Definition, kind: str, targets: list[str],
     when = scheduled_for if scheduled_for is not None else datetime.now(timezone.utc).replace(tzinfo=None)
     job_id = store.open_job(definition.id, kind, when, schedule_id)
     version = digest(definition_spec(definition, root))
-    return job_id, store.start_execution(job_id, definition.id, kind, targets, version)
+    execution = store.start_execution(job_id, definition.id, kind, targets, version)
+    if only_documents is not None:
+        # **What this execution covered.** A pass used to cover everything, so the
+        # question did not arise; now "when were this filing's facts parsed?" is
+        # answerable only if the narrower passes say what they were for.
+        store.event("info", definition.id,
+                    f"scoped to {len(only_documents)} filing(s): "
+                    f"{', '.join(str(d) for d in list(only_documents)[:20])}"
+                    f"{' …' if len(only_documents) > 20 else ''}")
+    return job_id, execution
 
 
 @dataclass
@@ -82,6 +93,10 @@ class RunResult:
     #: caller can hand a row's provenance back to `lineage` without a second read.
     job_id: int | None = None
     execution_id: int | None = None
+    #: The filings this execution covered, or None for every filing held. Carried
+    #: per result because a `pending` pass gives each transform its own scope, so
+    #: one number on the whole pass could only be wrong about some of them.
+    only_documents: tuple[str, ...] | None = None
 
     @property
     def ok(self) -> bool:
@@ -159,6 +174,14 @@ def _seed(seed: int | None) -> None:
 
 
 def _run_sql(store: Store, ctx: Context, transform: TransformJobDefinition, script: Path) -> int:
+    if ctx.only_documents is not None:
+        # The scope is applied in `ctx.read`, and a SQL script does not call it:
+        # it names its inputs itself. Narrowing it would mean rewriting somebody
+        # else's query, so this is refused rather than silently run whole.
+        raise ValueError(
+            f"transform '{transform.id}' is a SQL script ({script.name}), so a pass over "
+            f"named filings cannot narrow what it reads. Run it unscoped, or write it as a "
+            f"Python transform that reads through `ctx.read`")
     sql = script.read_text()
     names: dict[str, Any] = {**transform.options}
     if ctx.as_of:
@@ -214,6 +237,14 @@ def _run_python(store: Store, ctx: Context, transform: TransformJobDefinition, s
                 f"transform '{transform.id}' returned '{key}', which it did not declare in writes "
                 f"({', '.join(transform.writes)})"
             )
+        if ctx.only_documents is not None and not transform.key:
+            # **A scoped pass may not rebuild the table.** `replace` would write
+            # it from the rows of the filings in scope, so every other filing's
+            # rows would be rewritten -- which is the thing the scope exists to
+            # stop. Replace only the scoped documents' rows and leave the rest
+            # untouched.
+            total += store.replace_rows_for(ref, df, "document", ctx.only_documents)
+            continue
         total += store.write(ref, df, mode="append" if transform.key else "replace",
                              key=transform.key)
     return total
@@ -269,10 +300,27 @@ def run_transform(
     seed: int | None = None,
     scheduled_for: Any = None,
     schedule_id: str | None = None,
+    only_documents: Sequence[str] | None = None,
 ) -> RunResult:
+    """One transform, now, over every filing held or over the ones named.
+
+    **`only_documents` is the ad-hoc path and nothing else reaches it.** A
+    schedule fires `run_definition` with no scope, so the clock always runs the
+    whole pass -- which is what keeps `replace_rows_for` out of the cadence's
+    reach. The scope is recorded on the execution, so *"when were this filing's
+    facts parsed?"* has one answer rather than one per pass.
+    """
+    if only_documents is not None and as_of:
+        raise ValueError(
+            f"transform '{transform.id}': a screen reads the whole graph as it stood on a "
+            "day, so it cannot be narrowed to named filings. Drop one of as_of and "
+            "only_documents")
     job_id, execution = _open(store, transform, "transform", list(transform.writes),
-                              root, scheduled_for, schedule_id)
-    ctx = Context(store, project, root, transform, as_of=as_of)
+                              root, scheduled_for, schedule_id,
+                              only_documents=only_documents)
+    ctx = Context(store, project, root, transform, as_of=as_of,
+                  only_documents=only_documents)
+    scoped = ctx.only_documents
     script = root / transform.script
     try:
         missing = [r for r in transform.reads if not store.exists(r)]
@@ -291,13 +339,15 @@ def run_transform(
         store.event("ok", transform.id, f"wrote {rows:,} rows to {', '.join(transform.writes)}")
         store.end_execution(execution, "ok", rows)
         return RunResult(transform.id, "ok", rows, targets=tuple(transform.writes),
-                         job_id=job_id, execution_id=execution)
+                         job_id=job_id, execution_id=execution,
+                         only_documents=scoped)
     except Exception as exc:  # noqa: BLE001
         msg = f"{type(exc).__name__}: {exc}"
         store.event("error", transform.id, msg.splitlines()[0][:400])
         store.end_execution(execution, "failed", 0, traceback.format_exc(limit=3)[:2000])
         return RunResult(transform.id, "failed", 0, msg, tuple(transform.writes),
-                         job_id=job_id, execution_id=execution)
+                         job_id=job_id, execution_id=execution,
+                         only_documents=scoped)
     except BaseException as exc:
         # `sys.exit()` in a script, or Ctrl-C. These are not Exceptions, so they used
         # to sail past the close and leave the row saying `running` for ever, and
@@ -335,6 +385,7 @@ def run_definition(
     seed: int | None = None,
     scheduled_for: Any = None,
     schedule_id: str | None = None,
+    only_documents: Sequence[str] | None = None,
 ) -> RunResult:
     """One definition, now. Either kind -- the definition says which it is."""
     definition = project.definition(definition_id)
@@ -346,10 +397,102 @@ def run_definition(
                 f"'{definition_id}' is an ingestion job. A screen reads what already "
                 "landed; it never polls the outside world again"
             )
+        if only_documents is not None:
+            raise ValueError(
+                f"'{definition_id}' is an ingestion job, and a scope of documents is "
+                "about what to transform. Name a transform, or drop the scope")
         return run_ingestion(store, project, root, definition,
                              scheduled_for=scheduled_for, schedule_id=schedule_id)
     return run_transform(store, project, root, definition, as_of=as_of, seed=seed,
-                         scheduled_for=scheduled_for, schedule_id=schedule_id)
+                         scheduled_for=scheduled_for, schedule_id=schedule_id,
+                         only_documents=only_documents)
+
+
+#: What a transform is *for*, worked out from the table it writes. The project
+#: names its own corpus tables, so nothing here guesses: `corpus.facts` makes a
+#: transform the facts job and `corpus.spans` makes it the sections job.
+def _what_it_is(project: Project, transform: TransformJobDefinition) -> tuple[str, str | None]:
+    corpus = project.corpus
+    writes = set(transform.writes)
+    for which, kind in (("facts", "facts"), ("spans", "sections")):
+        ref = (getattr(corpus, which, "") or "") if corpus else ""
+        if ref and ref in writes:
+            return kind, None
+    for mid in project.metric_ids():
+        if project.metric_ref(mid) in writes:
+            return "metric", mid
+    return "other", None
+
+
+def _scopable(root: Path, transform: TransformJobDefinition) -> bool:
+    """Can this transform be narrowed to named filings?
+
+    **Only a Python transform can**, because the scope is applied in `ctx.read`
+    and a SQL script names its own inputs. Asked here rather than discovered
+    halfway through a pass: a person pressing *run what is missing* must not get
+    an error because of how somebody wrote a transform.
+    """
+    return (root / transform.script).suffix != ".sql"
+
+
+def _plan(store: Store, project: Project, root: Path, documents: Sequence[str] | None,
+          pending: bool) -> tuple[dict[str, list[str] | None], dict[str, str], dict[str, Any]]:
+    """Which transforms run this pass, over what, and why the rest do not.
+
+    **Three kinds of answer, because a transform is one of three things.** The
+    document parsers take a scope. A metric cannot: its rows are keyed by subject
+    and date, nothing in one names a filing, and its formula aggregates a filer's
+    history -- so narrowing its input would change its answer rather than narrow
+    it. It is keyed, so it already adds and replaces by key and leaves every other
+    row alone, and running it whole is a SQL aggregate rather than a re-parse.
+    Anything else runs when a table it reads moved in this pass.
+    """
+    scope: dict[str, list[str] | None] = {}
+    skip: dict[str, str] = {}
+    counts: dict[str, Any] = {}
+    if not pending:
+        asked = None if documents is None else [str(d) for d in documents]
+        for s in project.transform_job_definitions:
+            kind, _mid = _what_it_is(project, s)
+            scope[s.id] = asked if kind in ("facts", "sections") else None
+        return scope, skip, counts
+    # **A transform that cannot be narrowed runs whole, and the answer says so.**
+    # `pending` is a request to do what is missing, not a request to do it in a
+    # particular way, so a SQL parser doing it the only way it can is the right
+    # outcome -- unlike an explicitly named scope, which is refused because the
+    # caller asked for something that cannot be honoured.
+    whole: set[str] = set()
+
+    from qanat.catalog import pending as what_is_left
+
+    left = what_is_left(store, project)
+    counts = dict(left["counts"])
+    rows = left["filings"]
+    want = {
+        "facts": [r["document"] for r in rows if r.get("facts")],
+        "sections": [r["document"] for r in rows if r.get("sections")],
+    }
+    metrics_left = {m for r in rows for m in r.get("metrics", [])}
+    for s in project.transform_job_definitions:
+        kind, mid = _what_it_is(project, s)
+        if kind in ("facts", "sections"):
+            if not want[kind]:
+                skip[s.id] = f"no filing is missing {kind}"
+            elif _scopable(root, s):
+                scope[s.id] = want[kind]
+            else:
+                scope[s.id] = None
+                whole.add(s.id)
+        elif kind == "metric":
+            if mid in metrics_left:
+                scope[s.id] = None
+            else:
+                skip[s.id] = f"every filing already has a value for '{mid}'"
+        else:
+            # Decided during the pass, once it is known whether an input moved.
+            scope[s.id] = None
+    counts["ran_whole"] = sorted(whole)
+    return scope, skip, counts
 
 
 def run_all(
@@ -361,17 +504,40 @@ def run_all(
     ingest: bool = True,
     only: set[str] | None = None,
     on_job: Any = None,
+    documents: Sequence[str] | None = None,
+    pending: bool = False,
+    on_skip: Any = None,
+    on_whole: Any = None,
 ) -> list[RunResult]:
     """Every ingestion job, then every transform in dependency order. One pass.
 
     A screen passes `ingest=False`: the raw tables are the record of what arrived,
     and re-polling a live feed during a screen would overwrite the very history
     being measured.
+
+    **`pending=True` makes it a pass over what is missing rather than over
+    everything**, and it polls nothing for the same reason a screen does not: the
+    question is *transform the filings I have*, not *go and look for more*. A
+    transform with nothing missing is not run at all and is reported through
+    `on_skip` -- it gets no execution, because an execution that did nothing is
+    the noise this exists to remove.
     """
     results: list[RunResult] = []
+    scope, skip, counts = _plan(store, project, root, documents, pending)
+    for tid, why in skip.items():
+        if on_skip:
+            on_skip(tid, why)
+    for tid in counts.get("ran_whole", []):
+        if on_whole:
+            on_whole(tid)
+    #: Tables something wrote in this pass. A transform that is neither a parser
+    #: nor a metric has no notion of pending, so during a `pending` pass it runs
+    #: when one of its own inputs moved and sits still when none did.
+    moved: set[str] = set()
     if ingest:
         for d in project.ingestion_job_definitions:
             results.append(run_ingestion(store, project, root, d))
+            moved.update(results[-1].targets)
             if on_job:
                 on_job(results[-1])
     # Tables whose writer failed this pass. A transform reading one of them would
@@ -381,6 +547,13 @@ def run_all(
     broken: set[str] = {w for r in results if not r.ok for w in r.targets}
     for transform in order(project):
         if only is not None and transform.id not in only:
+            continue
+        if transform.id in skip:
+            continue
+        if pending and _what_it_is(project, transform)[0] == "other" \
+                and not (set(transform.reads) & moved):
+            if on_skip:
+                on_skip(transform.id, "nothing it reads moved in this pass")
             continue
         stale_inputs = sorted(set(transform.reads) & broken)
         if stale_inputs:
@@ -394,10 +567,13 @@ def run_all(
                 on_job(results[-1])
             continue
         results.append(
-            run_transform(store, project, root, transform, as_of=as_of, seed=seed)
+            run_transform(store, project, root, transform, as_of=as_of, seed=seed,
+                          only_documents=scope.get(transform.id))
         )
         if not results[-1].ok:
             broken.update(results[-1].targets)
+        else:
+            moved.update(results[-1].targets)
         if on_job:
             on_job(results[-1])
     return results
@@ -407,29 +583,113 @@ __all__ = ["RunResult", "order", "phys", "run_all", "run_definition", "run_inges
            "run_transform"]
 
 
+#: What a caller may ask for by name instead of by definition id. A page knows it
+#: wants *this filing's facts*; which transform writes the facts table is the
+#: project's business and not the page's.
+KINDS = {"facts": "facts", "sections": "sections", "metrics": "metric"}
+
+
+def definitions_for(project: Project, kind: str) -> list[str]:
+    """Which transforms are the facts job, the sections job, or the metrics."""
+    if kind not in KINDS:
+        raise ValueError(
+            f"'{kind}' is not a kind of transform. Ask for one of "
+            f"{', '.join(sorted(KINDS))}, or name a definition")
+    want = KINDS[kind]
+    ids = [s.id for s in project.transform_job_definitions
+           if _what_it_is(project, s)[0] == want]
+    if not ids:
+        line = ("add a `metrics` stage and define one" if kind == "metrics" else
+                f"add `corpus: {{{'facts' if kind == 'facts' else 'spans'}: "
+                f"<stage.table>}}` to qanat.yaml, and a transform writing it")
+        raise ValueError(f"this project has no transform writing its {kind}: {line}")
+    return ids
+
+
 def run(store: Store, project: Project, root: Path, *, definition: str | None = None,
         as_of: str | None = None, seed: int | None = None,
-        ingest: bool = True) -> dict[str, Any]:
+        ingest: bool = True, documents: Sequence[str] | None = None,
+        pending: bool = False, kind: str | None = None) -> dict[str, Any]:
     """One pass, as both doors report it: the whole graph or one definition.
 
     With `as_of`, a single point-in-time pass and no ingestion -- re-polling a
     feed during a pass over the past would overwrite the history being read.
     `ingest=False` runs the transforms over what has already landed, which is what
     a person means by *transform the filings I just took*.
+
+    **Three widths, and the widest is still the default.** No scope is every
+    transform over every filing held, unchanged, and that is the deliberate
+    re-parse the stored bytes exist for. `documents` narrows the parsers to the
+    filings named. `pending=True` works the scope out instead: each parser gets
+    the filings missing its output, a metric runs when some filing has no value,
+    and a transform with nothing missing is not run at all.
+
+    **`pending` polls nothing**, for the same reason a screen does not: the
+    question is *transform the filings I have*.
     """
+    if pending and documents is not None:
+        raise ValueError(
+            "pass either `pending` or `documents`, not both: `pending` works out the "
+            "scope and `documents` states it")
+    if kind and definition:
+        raise ValueError(
+            "pass either `kind` or `definition`, not both: `kind` is which job, and "
+            "the project says which definition that is")
+    if kind and pending:
+        raise ValueError("pass either `kind` or `pending`, not both")
+    if as_of and (documents is not None or pending):
+        raise ValueError(
+            "a screen reads the whole graph as it stood on a day, so it cannot be "
+            "narrowed to named filings. Drop one of as_of and the scope")
+    if pending:
+        ingest = False
+    if documents is not None and not len(documents):
+        # An empty scope is not an absent one. Falling through to the whole
+        # project here would turn "nothing was pending" into a full re-parse.
+        return {"as_of": as_of, "ok": True, "results": [], "skipped": [],
+                "scoped_to": [], "note": "no filings were named, so nothing ran"}
+    only, note = None, None
+    #: Transforms that could not be narrowed and so did the whole corpus. Said,
+    #: because the caller asked for a pass over what is missing and got more.
+    whole: list[str] = []
+    if kind:
+        only = set(definitions_for(project, kind))
+        ingest = False
+        if kind != "metrics" and documents is not None:
+            # A page shows this control because something is missing; it must not
+            # then hand the person an error about how a transform was written.
+            cannot = sorted(s.id for s in project.transform_job_definitions
+                            if s.id in only and not _scopable(root, s))
+            if cannot:
+                whole.extend(cannot)
+                documents = None
+        if kind == "metrics" and documents is not None:
+            # **A metric row is keyed by subject and date and names no filing**, and
+            # its formula aggregates a filer's history -- so narrowing its input
+            # would change its answer rather than narrow it. It is keyed, so it
+            # replaces by key and leaves every other row alone. Said, not hidden.
+            note = ("a metric is keyed by subject and date, so the metric "
+                    "transforms ran whole rather than for the filing named")
+            documents = None
     if as_of:
         store.open_pit(as_of, project.time_columns)
+    skipped: list[dict[str, str]] = []
     try:
         if definition:
             results = [run_definition(store, project, root, definition,
-                                      as_of=as_of, seed=seed)]
+                                      as_of=as_of, seed=seed,
+                                      only_documents=documents)]
         else:
             results = run_all(store, project, root, as_of=as_of, seed=seed,
-                              ingest=ingest and not as_of)
+                              ingest=ingest and not as_of, only=only,
+                              documents=documents, pending=pending,
+                              on_skip=lambda tid, why: skipped.append(
+                                  {"definition": tid, "why": why}),
+                              on_whole=whole.append)
     finally:
         if as_of:
             store.close_pit()
-    return {
+    out = {
         "as_of": as_of,
         "ok": all(r.ok for r in results),
         # `job` and `execution` ride out, because a caller that just landed rows
@@ -437,5 +697,22 @@ def run(store: Store, project: Project, root: Path, *, definition: str | None = 
         # for them.
         "results": [{"definition": r.definition_id, "status": r.status, "rows": r.rows,
                      "wrote": list(r.targets), "job": r.job_id,
-                     "execution": r.execution_id, "error": r.error} for r in results],
+                     "execution": r.execution_id, "error": r.error,
+                     # What this one covered. None is every filing held.
+                     "scoped_to": (None if r.only_documents is None
+                                   else list(r.only_documents))} for r in results],
+        # What was not run, and why. A pass that did nothing says so here rather
+        # than returning an empty list a caller has to interpret.
+        "skipped": skipped,
+        "scoped_to": None if documents is None else [str(d) for d in documents],
     }
+    if whole:
+        out["ran_whole"] = whole
+        note = (f"{', '.join(whole)} is a SQL transform, so it could not be narrowed "
+                f"to the filings that are missing output and ran over every filing held")
+    if note:
+        out["note"] = note
+    if not results:
+        out["note"] = ("nothing was pending" if pending
+                       else "no transform ran in this pass")
+    return out

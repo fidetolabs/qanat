@@ -1,0 +1,436 @@
+"""A transform pass over the filings that need it, and not over the corpus.
+
+What these hold is `driving-qanat-by-hand` A3 and A4, and the defect behind them:
+one pass over everything meant ingesting one filing re-parsed every filing held,
+and rebuilt the facts and spans tables from rows it had just recomputed.
+
+The project here has **Python** parsers, because that is what `qanat init`
+scaffolds and because the scope is applied in `ctx.read`. Each one appends the
+documents it was handed to a log file, so a test can say what was parsed rather
+than only what was written.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from qanat import runner
+from qanat.catalog import pending
+from qanat.project import load
+from qanat.store import Store
+
+CIK = "0000320193"
+
+QANAT_YAML = """\
+project: scoped
+store: ./data/q.duckdb
+stages:
+  - {id: raw, kind: raw}
+  - {id: normalized, kind: normalized}
+  - {id: metrics, kind: metrics}
+corpus: {documents: raw.documents, facts: normalized.facts, spans: normalized.spans}
+time_columns:
+  raw.documents: published_at
+  normalized.facts: as_of
+  normalized.spans: as_of
+  metrics.margin: date
+"""
+
+JOBS_YAML = """\
+ingestion_job_definitions:
+  - {id: documents, to: [raw.documents], connector: seed, key: [id],
+     options: {path: ./seed/documents.csv}}
+transform_job_definitions:
+  - {id: parse_facts, from: [raw.documents], to: [normalized.facts],
+     script: transforms/parse_facts.py, options: {reads: raw.documents}}
+  - {id: parse_spans, from: [raw.documents], to: [normalized.spans],
+     script: transforms/parse_spans.py, options: {reads: raw.documents}}
+  - {id: margin, from: [normalized.facts], to: [metrics.margin],
+     script: transforms/metrics/margin.sql, key: [subject, date]}
+"""
+
+#: The shape of a scaffolded parser: loop over what `ctx.read` hands back, and
+#: build a frame from it. Nothing in it knows about a scope.
+PARSER = '''\
+import pandas as pd
+
+
+def run(ctx):
+    docs = ctx.read("raw.documents")
+    with open(ctx.root / "{log}", "a") as fh:
+        for d in docs.itertuples():
+            fh.write(f"{{d.id}}\\n")
+    rows = [{{"document": str(d.id), "subject": str(d.entity), "{col}": "{col}-" + str(d.id),
+              "value": float(len(str(d.id))), "as_of": d.published_at}}
+            for d in docs.itertuples()]
+    return pd.DataFrame(rows)
+'''
+
+MARGIN_SQL = """\
+SELECT subject, max(as_of) AS date, max(value) AS value
+FROM normalized__facts
+GROUP BY subject
+"""
+
+
+def build(root: Path) -> Path:
+    (root / "qanat.yaml").write_text(QANAT_YAML)
+    (root / "jobs.yaml").write_text(JOBS_YAML)
+    (root / "transforms" / "metrics").mkdir(parents=True)
+    (root / "transforms" / "parse_facts.py").write_text(
+        PARSER.format(log="parsed-facts.log", col="concept"))
+    (root / "transforms" / "parse_spans.py").write_text(
+        PARSER.format(log="parsed-spans.log", col="section"))
+    (root / "transforms" / "metrics" / "margin.sql").write_text(MARGIN_SQL)
+    (root / "data").mkdir()
+    return root
+
+
+def a_filing(store: Store, doc: str, filed: str, form: str = "10-K") -> None:
+    store.write("raw.documents", pd.DataFrame({
+        "id": [doc], "entity": [CIK], "doc_type": [form],
+        "published_at": pd.to_datetime([filed]),
+        "period_end": pd.to_datetime([filed])}), mode="append", key=["id"])
+
+
+def parsed(root: Path, which: str = "facts") -> list[str]:
+    """Which documents the parser was actually handed, newest call last."""
+    log = root / f"parsed-{which}.log"
+    return log.read_text().split() if log.exists() else []
+
+
+def clear(root: Path) -> None:
+    for which in ("facts", "spans"):
+        (root / f"parsed-{which}.log").unlink(missing_ok=True)
+
+
+@pytest.fixture
+def ready(tmp_path: Path):
+    """A project holding two filings, both fully transformed."""
+    root = build(tmp_path)
+    project, _ = load(str(root))
+    store = Store(str(root / "data" / "q.duckdb"))
+    a_filing(store, "A24", "2024-11-01")
+    a_filing(store, "A25", "2025-11-01")
+    runner.run(store, project, root, ingest=False)
+    clear(root)
+    try:
+        yield store, project, root
+    finally:
+        store.close()
+
+
+# ------------------------------------------------------- the pass that is left
+def test_a_pass_over_what_is_pending_parses_only_what_is_pending(ready):
+    """The defect, stated as a test: one new filing is one filing's work."""
+    store, project, root = ready
+    a_filing(store, "A26", "2026-08-01")
+
+    out = runner.run(store, project, root, pending=True)
+    assert out["ok"], out
+    assert parsed(root, "facts") == ["A26"], "every other filing was re-parsed"
+    assert parsed(root, "spans") == ["A26"]
+    by_id = {r["definition"]: r for r in out["results"]}
+    assert set(by_id) == {"parse_facts", "parse_spans", "margin"}
+    # Each transform says what it covered, because under `pending` they differ.
+    assert by_id["parse_facts"]["scoped_to"] == ["A26"]
+    assert by_id["parse_spans"]["scoped_to"] == ["A26"]
+    assert by_id["margin"]["scoped_to"] is None, "a metric cannot be scoped"
+
+
+def test_a_pass_with_nothing_pending_runs_nothing_at_all(ready):
+    """Pressed on a done project, it must not re-parse the corpus and report ok."""
+    store, project, root = ready
+
+    out = runner.run(store, project, root, pending=True)
+    assert out["ok"] is True
+    assert out["results"] == []
+    assert out["note"] == "nothing was pending"
+    assert parsed(root, "facts") == [], "a no-op pass opened a document"
+    assert {s["definition"] for s in out["skipped"]} == {
+        "parse_facts", "parse_spans", "margin"}
+    assert "no filing is missing facts" in \
+        next(s["why"] for s in out["skipped"] if s["definition"] == "parse_facts")
+
+
+def test_a_no_op_pass_leaves_no_execution_behind(ready):
+    """An execution that did nothing is the noise this exists to remove."""
+    store, project, root = ready
+    before = len(store.recent_executions(200))
+
+    runner.run(store, project, root, pending=True)
+    assert len(store.recent_executions(200)) == before
+
+
+def test_a_scoped_pass_leaves_every_other_filings_rows_alone(ready):
+    """Not a speed claim: the rows an earlier pass served are not rewritten."""
+    store, project, root = ready
+    before = store.read("normalized.facts")
+    kept = before[before["document"] != "A26"].sort_values("document")
+
+    a_filing(store, "A26", "2026-08-01")
+    runner.run(store, project, root, pending=True)
+
+    after = store.read("normalized.facts")
+    mine = after[after["document"] != "A26"].sort_values("document")
+    assert list(mine["document"]) == list(kept["document"])
+    assert list(mine["value"]) == list(kept["value"])
+    assert set(after["document"]) == {"A24", "A25", "A26"}
+
+
+def test_one_filing_one_definition_is_one_execution(ready):
+    store, project, root = ready
+    a_filing(store, "A26", "2026-08-01")
+
+    out = runner.run(store, project, root, definition="parse_facts",
+                     documents=["A26"], ingest=False)
+    assert out["ok"], out
+    assert [r["definition"] for r in out["results"]] == ["parse_facts"]
+    assert parsed(root, "facts") == ["A26"]
+    assert parsed(root, "spans") == [], "only the definition named ran"
+    assert out["scoped_to"] == ["A26"]
+
+
+def test_a_pass_with_no_scope_still_does_everything(ready):
+    """The deliberate re-parse. The stored bytes exist for it and it must stay."""
+    store, project, root = ready
+    out = runner.run(store, project, root, ingest=False)
+    assert out["ok"], out
+    assert sorted(parsed(root, "facts")) == ["A24", "A25"]
+    assert out["scoped_to"] is None
+    assert out["skipped"] == []
+
+
+def test_an_empty_scope_does_not_fall_through_to_everything(ready):
+    """"Nothing was pending" must not become a full re-parse."""
+    store, project, root = ready
+    out = runner.run(store, project, root, documents=[], ingest=False)
+    assert out["ok"] is True and out["results"] == []
+    assert parsed(root, "facts") == []
+    assert "nothing ran" in out["note"]
+
+
+def test_pending_and_documents_cannot_both_be_asked_for(ready):
+    store, project, root = ready
+    with pytest.raises(ValueError, match="not both"):
+        runner.run(store, project, root, pending=True, documents=["A25"])
+
+
+# ------------------------------------------------------------ what it refuses
+def test_a_sql_transform_cannot_be_scoped(ready):
+    """A SQL script names its own inputs, so narrowing it would mean rewriting it."""
+    store, project, root = ready
+    out = runner.run(store, project, root, definition="margin",
+                     documents=["A25"], ingest=False)
+    assert out["results"][0]["status"] == "failed"
+    assert "SQL script" in out["results"][0]["error"]
+
+
+def test_a_scoped_pass_needs_a_document_column_to_replace_rows_by(ready):
+    """Without one, nothing can say which of the table's rows this pass owns."""
+    store, project, root = ready
+    (root / "transforms" / "parse_facts.py").write_text(
+        'import pandas as pd\n\n\n'
+        'def run(ctx):\n'
+        '    ctx.read("raw.documents")\n'
+        '    return pd.DataFrame({"subject": ["x"], "value": [1.0]})\n')
+    store.drop("normalized.facts")
+    runner.run(store, project, root, definition="parse_facts", ingest=False)
+
+    out = runner.run(store, project, root, definition="parse_facts",
+                     documents=["A25"], ingest=False)
+    assert out["results"][0]["status"] == "failed"
+    assert "no 'document' column" in out["results"][0]["error"]
+
+
+def test_a_screen_cannot_be_narrowed_to_named_filings(ready):
+    """A screen reads the whole graph as it stood on a day."""
+    store, project, root = ready
+    with pytest.raises(ValueError, match="cannot be narrowed"):
+        runner.run(store, project, root, definition="parse_facts",
+                   documents=["A25"], as_of="2025-12-01")
+    with pytest.raises(ValueError, match="cannot be narrowed"):
+        runner.run(store, project, root, pending=True, as_of="2025-12-01")
+
+
+def test_a_transform_cannot_read_around_its_scope_in_sql(ready):
+    """`ctx.sql` naming the documents table would parse every filing held.
+
+    The same door `ctx.sql` already closes on the clock, closed on the scope.
+    """
+    store, project, root = ready
+    (root / "transforms" / "parse_facts.py").write_text(
+        'import pandas as pd\n\n\n'
+        'def run(ctx):\n'
+        '    docs = ctx.sql("SELECT * FROM raw__documents")\n'
+        '    return pd.DataFrame({"document": [str(d.id) for d in docs.itertuples()],\n'
+        '                         "value": [1.0] * len(docs)})\n')
+    out = runner.run(store, project, root, definition="parse_facts",
+                     documents=["A25"], ingest=False)
+    assert out["results"][0]["status"] == "failed"
+    assert "reads around" in out["results"][0]["error"]
+
+    whole = runner.run(store, project, root, definition="parse_facts", ingest=False)
+    assert whole["ok"], "an unscoped pass may still name the table"
+
+
+def test_an_ingestion_job_takes_no_scope(ready):
+    store, project, root = ready
+    with pytest.raises(ValueError, match="ingestion job"):
+        runner.run(store, project, root, definition="documents",
+                   documents=["A25"], ingest=False)
+
+
+# -------------------------------------------------------------- the record
+def test_a_scoped_pass_says_what_it_was_for(ready):
+    """So "when were this filing's facts parsed?" has one answer."""
+    store, project, root = ready
+    a_filing(store, "A26", "2026-08-01")
+    runner.run(store, project, root, definition="parse_facts",
+               documents=["A26"], ingest=False)
+
+    said = [e for e in store.recent_events(50) if "scoped to" in str(e.get("message", ""))]
+    assert said, "the scope is not on the record"
+    assert "A26" in str(said[0]["message"])
+
+
+# ----------------------------------------------------------------- metrics
+def test_a_metric_runs_whole_and_replaces_only_its_own_keys(ready):
+    """A metric row is keyed by subject and date and names no filing.
+
+    So it cannot be scoped by document -- and it does not need to be: it is
+    keyed, so it adds and replaces by key and leaves every other row alone.
+    """
+    store, project, root = ready
+    store.write("metrics.margin", pd.DataFrame({
+        "subject": ["0000789019"], "date": pd.to_datetime(["2020-01-01"]),
+        "value": [9.0]}), mode="append", key=["subject", "date"])
+
+    a_filing(store, "A26", "2026-08-01")
+    out = runner.run(store, project, root, pending=True)
+    assert out["ok"], out
+
+    rows = store.read("metrics.margin")
+    other = rows[rows["subject"] == "0000789019"]
+    assert len(other) == 1 and float(other["value"].iloc[0]) == 9.0
+
+
+def test_a_metric_every_filing_already_has_is_not_run(ready):
+    store, project, root = ready
+    out = runner.run(store, project, root, pending=True)
+    assert "already has a value" in \
+        next(s["why"] for s in out["skipped"] if s["definition"] == "margin")
+
+
+# ----------------------------------------------- pending, over the same project
+def test_pending_sees_the_new_filing_and_then_sees_nothing(ready):
+    store, project, root = ready
+    assert pending(store, project)["counts"]["filings"] == 0
+
+    a_filing(store, "A26", "2026-08-01")
+    left = pending(store, project)
+    assert [r["document"] for r in left["filings"]] == ["A26"]
+
+    runner.run(store, project, root, pending=True)
+    assert pending(store, project)["counts"]["filings"] == 0
+
+
+# ------------------------------------------ one kind, asked for by name (T-04)
+def test_a_kind_is_asked_for_by_name_and_the_project_says_which_definition(ready):
+    """A page knows it wants *this filing's facts*. Which transform that is is
+    the project's business."""
+    store, project, root = ready
+    a_filing(store, "A26", "2026-08-01")
+
+    out = runner.run(store, project, root, kind="facts", documents=["A26"])
+    assert out["ok"], out
+    assert [r["definition"] for r in out["results"]] == ["parse_facts"]
+    assert parsed(root, "facts") == ["A26"]
+    assert parsed(root, "spans") == [], "asking for facts did not parse sections"
+
+
+def test_asking_for_sections_leaves_facts_alone(ready):
+    store, project, root = ready
+    a_filing(store, "A26", "2026-08-01")
+
+    runner.run(store, project, root, kind="sections", documents=["A26"])
+    assert parsed(root, "spans") == ["A26"] and parsed(root, "facts") == []
+
+
+def test_the_metrics_control_runs_them_whole_and_says_why(ready):
+    """A metric names no filing, so there is nothing per-document to narrow."""
+    store, project, root = ready
+    out = runner.run(store, project, root, kind="metrics", documents=["A25"])
+    assert out["ok"], out
+    assert [r["definition"] for r in out["results"]] == ["margin"]
+    assert out["scoped_to"] is None
+    assert "keyed by subject and date" in out["note"]
+
+
+def test_an_unknown_kind_is_refused_by_name(ready):
+    store, project, root = ready
+    with pytest.raises(ValueError, match="not a kind of transform"):
+        runner.run(store, project, root, kind="sektions", documents=["A25"])
+    with pytest.raises(ValueError, match="not both"):
+        runner.run(store, project, root, kind="facts", definition="parse_facts")
+
+
+def test_definitions_for_names_the_line_to_add_when_there_is_no_producer(tmp_path):
+    root = build(tmp_path)
+    (root / "jobs.yaml").write_text(JOBS_YAML.replace(
+        "  - {id: parse_facts, from: [raw.documents], to: [normalized.facts],\n"
+        "     script: transforms/parse_facts.py, options: {reads: raw.documents}}\n", ""))
+    project, _ = load(str(root))
+    with pytest.raises(ValueError, match="no transform writing its facts"):
+        runner.definitions_for(project, "facts")
+
+
+# ------------------------- a SQL parser cannot be narrowed, and is not an error
+def sql_facts(root: Path) -> None:
+    """Rewrite the facts parser as SQL, which names its own inputs."""
+    (root / "transforms" / "parse_facts.py").unlink()
+    (root / "transforms" / "parse_facts.sql").write_text(
+        "SELECT CAST(id AS VARCHAR) AS document, CAST(entity AS VARCHAR) AS subject, "
+        "'c' AS concept, 1.0 AS value, published_at AS as_of FROM raw__documents")
+    (root / "jobs.yaml").write_text(
+        (root / "jobs.yaml").read_text().replace(
+            "script: transforms/parse_facts.py", "script: transforms/parse_facts.sql"))
+
+
+def test_a_pending_pass_runs_a_sql_parser_whole_rather_than_failing(ready):
+    """Pressing *run what is missing* must not error over how a transform was written."""
+    store, project, root = ready
+    sql_facts(root)
+    project, _ = load(str(root))
+    a_filing(store, "A26", "2026-08-01")
+
+    out = runner.run(store, project, root, pending=True)
+    assert out["ok"], out
+    assert out["ran_whole"] == ["parse_facts"]
+    assert "could not be narrowed" in out["note"]
+    assert set(store.read("normalized.facts")["document"]) == {"A24", "A25", "A26"}
+
+
+def test_a_row_control_on_a_sql_parser_falls_back_and_says_so(ready):
+    store, project, root = ready
+    sql_facts(root)
+    project, _ = load(str(root))
+    a_filing(store, "A26", "2026-08-01")
+
+    out = runner.run(store, project, root, kind="facts", documents=["A26"])
+    assert out["ok"], out
+    assert out["ran_whole"] == ["parse_facts"]
+
+
+def test_naming_the_definition_and_a_scope_is_still_refused(ready):
+    """The API-level case: the caller named one definition and one scope."""
+    store, project, root = ready
+    sql_facts(root)
+    project, _ = load(str(root))
+    out = runner.run(store, project, root, definition="parse_facts",
+                     documents=["A25"], ingest=False)
+    assert out["results"][0]["status"] == "failed"
+    assert "SQL script" in out["results"][0]["error"]

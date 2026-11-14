@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -69,6 +70,7 @@ class Context:
         root: Path,
         transform: TransformJobDefinition,
         as_of: str | None = None,
+        only_documents: Sequence[str] | None = None,
     ):
         self.store = store
         self.project = project
@@ -79,17 +81,50 @@ class Context:
         #: newer than this, and `ctx.now` is this instant rather than the wall clock,
         #: so the same screen twice gives the same numbers.
         self.as_of: str | None = as_of
+        #: The filings this pass is for, or None for every filing held.
+        #:
+        #: **Applied in `ctx.read`, so a transform script needs no edit.** The
+        #: scaffolded parsers loop over `ctx.read("raw.documents")` and build a
+        #: frame from what they are handed, so handing them three documents makes
+        #: them a three-document pass -- which is what stops ingesting one filing
+        #: from re-parsing every filing held.
+        self.only_documents: tuple[str, ...] | None = (
+            None if only_documents is None else tuple(str(d) for d in only_documents)
+        )
         self.now: datetime = (
             pd.Timestamp(as_of).to_pydatetime() if as_of else datetime.now(timezone.utc)
         )
 
+    @property
+    def _documents_ref(self) -> str | None:
+        """The table this project says holds its filings, if it says."""
+        corpus = self.project.corpus
+        return (getattr(corpus, "documents", "") or None) if corpus else None
+
     def read(self, ref: str, limit: int | None = None) -> pd.DataFrame:
-        """Read a table this transform declared in `reads`, as of the screen date if there is one."""
+        """Read a table this transform declared in `reads`, as of the screen date if there is one.
+
+        **Narrowed to `ctx.only_documents` when the table is the corpus's
+        documents**, and never otherwise: a transform's other inputs are not
+        per-document, and filtering one of those by a document id would silently
+        return nothing.
+        """
         if ref not in self.transform.reads:
             raise KeyError(
                 f"transform '{self.transform.id}' did not declare '{ref}' in reads -- "
                 "add it so the lineage stays true"
             )
+        if self.only_documents is not None and ref == self._documents_ref:
+            if not self.only_documents:
+                return self.store.read(ref, 0, as_of=self.as_of)
+            marks = ", ".join("?" for _ in self.only_documents)
+            cap = f" LIMIT {int(limit)}" if limit else ""
+            # `readable` is where a read that respects the clock comes from, so a
+            # scoped read is filtered by the as-of views as an unscoped one is.
+            return self.store.query(
+                f"SELECT * FROM {self.store.readable(ref)} "
+                f"WHERE CAST(id AS VARCHAR) IN ({marks}){cap}",
+                list(self.only_documents))
         return self.store.read(ref, limit, as_of=self.as_of)
 
     def sql(self, query: str) -> pd.DataFrame:
@@ -111,6 +146,14 @@ class Context:
                     f"would see data from after {self.as_of}. Write the table name on its "
                     "own -- during a screen it resolves to the rows that existed then."
                 )
+        if self.only_documents is not None and self._documents_ref in tables_named(query):
+            raise ValueError(
+                f"transform '{self.transform.id}': this query names "
+                f"'{self._documents_ref}' directly, which reads around the "
+                f"{len(self.only_documents)} filing(s) this pass is for and would "
+                "parse every filing held. Read it with `ctx.read` -- during a "
+                "scoped pass that returns the filings the pass is for"
+            )
         undeclared = sorted(
             ref for ref in tables_named(query)
             if ref in self.project.writers()

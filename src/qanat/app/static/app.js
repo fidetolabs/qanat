@@ -40,14 +40,52 @@ const num = (v, d = 4) => (v === null || v === undefined ? "—" : Number(v).toL
 const mark = (on, label) => `<span class="mark ${on ? "yes" : "no"}">${h(label)}</span>`;
 const lock = (what) => (HEALTH.can[what] ? "" : `disabled title="needs a wider --scope"`);
 
-// One pass of the transforms over what has landed: facts, sections, metrics.
-async function runTransforms(btn, out) {
-  btn.disabled = true; out.textContent = "Running the transforms…";
+// **A pass over what is missing, not over the corpus.** `{pending: true}` is the
+// whole-project control: the server works out which filings are missing facts,
+// sections or metrics and runs only those. `{kind, documents}` is one row's -- the
+// page says *this filing's facts*, and which transform that is stays the
+// project's business.
+//
+// A bare `{}` still means every transform over every filing, which is the
+// deliberate re-parse the stored bytes exist for. Nothing on these pages asks for
+// it, because nothing on these pages is that decision.
+const SPIN = `<span class="spin" aria-label="running"></span>`;
+
+//: What the last pass did, kept across the redraw that follows it. **The page is
+//: redrawn from the server when a pass ends** -- a count the page worked out
+//: itself is a count that can be wrong -- and that redraw would otherwise wipe
+//: the only account of what just happened.
+let LAST_PASS = null;
+
+async function runTransforms(btn, body = { pending: true }) {
+  const was = btn.innerHTML;
+  btn.disabled = true; btn.innerHTML = SPIN;
   try {
-    const r = await post("/api/run", {});
-    out.innerHTML = r.results.map((x) => `<div class="${x.status === "ok" ? "yes" : "no"}">${h(x.definition)}: ${h(x.status)} · ${num(x.rows, 0)} rows${x.error ? ` · ${h(x.error)}` : ""}</div>`).join("");
-    toast(r.ok ? "Transforms ran" : "Some transforms failed", !r.ok);
-  } catch (e) { fail(e); } finally { btn.disabled = false; }
+    const r = await post("/api/run", body);
+    LAST_PASS = r;
+    toast(summarise(r), !r.ok);
+    return r;
+  } catch (e) { LAST_PASS = { results: [], skipped: [], note: e.message }; fail(e); }
+  finally { btn.disabled = false; btn.innerHTML = was; }
+}
+
+// One line for the corner of the screen. A failure names the first thing that
+// failed, because "some transforms failed" sends the reader looking.
+function summarise(r) {
+  const bad = r.results.find((x) => x.status !== "ok");
+  if (bad) return `${bad.definition}: ${bad.error || bad.status}`;
+  if (!r.results.length) return r.note || "Nothing to transform";
+  const rows = r.results.reduce((n, x) => n + (x.rows || 0), 0);
+  return `${r.results.length} transform(s) ran · ${rows.toLocaleString()} rows`;
+}
+
+// What a pass did, per definition, and what it did not do and why. A pass that
+// ran nothing says so rather than leaving an empty space to interpret.
+function report(r) {
+  if (!r) return "";
+  const ran = r.results.map((x) => `<div class="${x.status === "ok" ? "yes" : "no"}">${h(x.definition)}: ${h(x.status)} · ${num(x.rows, 0)} rows${x.scoped_to ? ` · ${x.scoped_to.length} filing(s)` : ""}${x.error ? ` · ${h(x.error)}` : ""}</div>`).join("");
+  const left = (r.skipped || []).map((s) => `<div class="muted">${h(s.definition)}: ${h(s.why)}</div>`).join("");
+  return `<div class="ran">${ran || `<div class="muted">${h(r.note || "nothing ran")}</div>`}${left}</div>`;
 }
 
 // ---- the pipeline ---------------------------------------------------------------
@@ -326,20 +364,33 @@ async function home(view) {
 }
 
 // ---- find & ingest (T-02) --------------------------------------------------------
+//
+// **The form picker takes several at once.** A filer's history is the 10-K and the
+// 10-Q together, and a dropdown taking one meant two searches and two tables that
+// could not be read as one history. Ticked none means every form -- "I selected
+// nothing" is "do not filter", never "return nothing".
+const FORMS = ["10-K", "10-Q", "8-K", "10-K/A"];
+
 async function filings(view) {
   view.innerHTML = `
     <h1>Find &amp; ingest</h1>
     <p class="lede">See what EDGAR holds, then take the filings you pick. Every form is found; only 10-K and 10-Q can be ingested.</p>
     <form class="row card" id="f">
       <input name="companies" placeholder="AAPL, MSFT or a CIK" size="28" required>
-      <select name="form"><option value="">any form</option><option>10-K</option><option>10-Q</option><option>8-K</option><option>10-K/A</option></select>
+      <span class="forms" title="tick none for every form">${FORMS.map((f) => `<label><input type="checkbox" name="form" value="${h(f)}">${h(f)}</label>`).join("")}</span>
       <input name="from" type="date" title="from"> <input name="to" type="date" title="to">
       <button ${lock("find")}>Find</button>
     </form>
     <div id="out"></div>`;
   $("#f").onsubmit = async (ev) => {
     ev.preventDefault();
-    const p = new URLSearchParams([...new FormData(ev.target)].filter(([, v]) => v));
+    // `form` arrives once per ticked box. The endpoint reads it comma-separated,
+    // the same spelling `companies` beside it uses, so the two are joined here.
+    const fd = new FormData(ev.target);
+    const picked = fd.getAll("form").filter(Boolean);
+    fd.delete("form");
+    const p = new URLSearchParams([...fd].filter(([, v]) => v));
+    if (picked.length) p.set("form", picked.join(","));
     const out = $("#out");
     out.innerHTML = `<p class="muted">Asking EDGAR…</p>`;
     try { drawFound(out, await api(`/api/filings/find?${p}`)); } catch (e) { out.innerHTML = `<p class="err">${h(e.message)}</p>`; }
@@ -372,40 +423,100 @@ function drawFound(out, r) {
         done.filings.filter((x) => !x.ingested).map((x) => `<div class="err">${h(x.accession)}: ${h(x.reason)}</div>`).join("");
       toast(`${done.landed} filing(s) landed`);
       if (done.landed) {
-        $("#res").insertAdjacentHTML("beforeend", `<div class="row" style="margin-top:8px"><span>Landed as raw documents. Facts, sections and metrics come from the transforms.</span>
-          <button id="run" ${lock("run")}>Run the transforms</button></div><div id="ran" class="muted"></div>`);
-        $("#run").onclick = () => runTransforms($("#run"), $("#ran"));
+        // **This page chooses filings and does not transform them.** The button
+        // that used to sit here was the same action as the one on What I hold,
+        // and the worse place for it: this page cannot say what else in the
+        // project is still missing facts, sections or metrics, so it could only
+        // ever offer a pass over everything.
+        $("#res").insertAdjacentHTML("beforeend", `<div class="row" style="margin-top:8px"><span>Landed as raw documents. Facts, sections and metrics come from the transforms:
+          run them on <a href="#/holdings">What I hold</a>.</span></div>`);
       }
     } catch (e) { fail(e); } finally { $("#go").disabled = false; }
   };
 }
 
 // ---- what I hold (T-03) ------------------------------------------------------------
+//
+// **The page draws and decides nothing.** Whether there is anything to transform
+// is `/api/pending`'s answer, not arithmetic here: both halves of this screen -- the
+// button at the top and the three controls on each row -- read the same one, so
+// neither can be offering work the other says is done.
+const KINDS = [
+  { key: "facts", label: "Parse" },
+  { key: "sections", label: "Parse" },
+  { key: "metrics", label: "Compute" },
+];
+
 async function holdings(view, [filer]) {
-  const c = await api("/api/companies?limit=200");
+  const [c, left] = await Promise.all([
+    api("/api/companies?limit=200"),
+    api("/api/pending").catch((e) => ({ counts: {}, filings: [], unavailable: e.message })),
+  ]);
+  const n = left.counts?.filings || 0;
+  const why = left.unavailable ? left.unavailable
+    : n ? `${n} filing${n > 1 ? "s" : ""} still ${n > 1 ? "need" : "needs"} facts, sections or metrics`
+        : "nothing to transform";
+  // The account of the pass that just ran, put back after the redraw it caused.
+  const last = report(LAST_PASS); LAST_PASS = null;
   view.innerHTML = `
     <h1>What I hold</h1>
     <p class="lede">Every company with filings here, and how far each filing has got: raw → facts → sections → metrics.</p>
-    <div class="row" style="margin-bottom:12px"><button id="run" class="ghost" ${lock("run")}>Run the transforms</button><span id="ran" class="muted"></span></div>
+    <div class="row" style="margin-bottom:4px">
+      <button id="run" class="ghost" ${n && !left.unavailable ? lock("run") : `disabled title="${h(why)}"`}>Run the transforms</button>
+      <span class="muted">${h(why)}</span></div>
+    <div style="margin-bottom:12px">${last}</div>
     <div class="split">
       <div class="card list">${c.companies.length ? c.companies.map((x) => `<a href="#/holdings/${encodeURIComponent(x.cik)}" class="${x.cik === filer ? "on" : ""}">${h(x.ticker || x.cik)} <span class="muted">${x.filings}</span></a>`).join("") : `<p class="empty">Nothing held yet. <a href="#/filings">Find some filings</a>.</p>`}</div>
       <div id="one">${filer ? "" : `<p class="muted">Pick a company.</p>`}</div>
     </div>`;
-  $("#run").onclick = async () => { await runTransforms($("#run"), $("#ran")); if (filer) route(); };
+  // Only what is pending, every kind, every filing. Never a whole re-parse.
+  $("#run").onclick = async () => { await runTransforms($("#run")); route(); };
   if (!filer) return;
-  const p = await api(`/api/companies/${encodeURIComponent(filer)}/filings`);
+
+  const [p, mine] = await Promise.all([
+    api(`/api/companies/${encodeURIComponent(filer)}/filings`),
+    api(`/api/pending?filer=${encodeURIComponent(filer)}`).catch(() => ({ filings: [] })),
+  ]);
+  // Which of this filer's filings are missing what, keyed by document, from the
+  // server. A cell with no entry has reached its kind and gets no control.
+  const todo = Object.fromEntries((mine.filings || []).map((r) => [r.document, r]));
+
+  const cell = (f, kind, drawn) => {
+    const row = todo[f.document] || {};
+    const due = kind === "metrics" ? (row.metrics || []).length > 0 : row[kind] === true;
+    if (!due) return drawn;
+    const { label } = KINDS.find((k) => k.key === kind);
+    return `${drawn} <button type="button" class="ghost tiny go" data-kind="${kind}" data-acc="${h(f.document)}" ${lock("run")}>${label}</button>`;
+  };
+
   $("#one").innerHTML = `
     <div class="card">
       <h2 style="margin-top:0">${h(p.filer.name || p.filer.ticker || p.filer.cik)} <span class="muted mono">${h(p.filer.cik)}</span></h2>
       <table><tr><th>Filed</th><th>Form</th><th>Period</th><th>Raw</th><th>Facts</th><th>Sections</th><th>Metrics</th><th></th></tr>
-      ${p.filings.map((f) => `<tr><td class="mono">${h(f.filed)}</td><td>${h(f.form)}</td><td class="mono">${h(f.period_end || "—")}</td>
-        <td>${mark(f.raw, "raw")}</td><td>${mark(f.facts > 0, `${num(f.facts, 0)} facts`)}</td>
-        <td>${f.sections === null ? `<span class="muted">n/a</span>` : mark(f.sections > 0, `${f.sections} sections`)}</td>
-        <td>${mark(f.metrics.length > 0, `${f.metrics.length} of ${p.metrics.length}`)}
+      ${p.filings.map((f) => `<tr data-acc="${h(f.document)}"><td class="mono">${h(f.filed)}</td><td>${h(f.form)}</td><td class="mono">${h(f.period_end || "—")}</td>
+        <td>${mark(f.raw, "raw")}</td>
+        <td>${cell(f, "facts", mark(f.facts > 0, `${num(f.facts, 0)} facts`))}</td>
+        <td>${f.sections === null ? `<span class="muted">n/a</span>` : cell(f, "sections", mark(f.sections > 0, `${f.sections} sections`))}</td>
+        <td>${cell(f, "metrics", mark(f.metrics.length > 0, `${f.metrics.length} of ${p.metrics.length}`))}
           <div class="muted mono">${h(f.metrics.join(", "))}</div></td>
         <td><button type="button" class="ghost rm" data-acc="${h(f.document || f.accession || "")}" ${lock("removal")}>Remove</button></td></tr>`).join("")}
       </table>
     </div>`;
+
+  // One kind, one filing. The row's other controls go quiet while it runs, so a
+  // filing cannot be asked for twice at once.
+  view.querySelectorAll("button.go").forEach((b) => {
+    b.onclick = async () => {
+      const row = b.closest("tr");
+      const others = [...row.querySelectorAll("button")].filter((x) => x !== b);
+      others.forEach((x) => (x.disabled = true));
+      await runTransforms(b, { kind: b.dataset.kind, documents: [b.dataset.acc] });
+      others.forEach((x) => (x.disabled = false));
+      // Redrawn from the server. A count the page worked out itself is a count
+      // that can be wrong, and the marks here are the answer to "is this done".
+      route();
+    };
+  });
   view.querySelectorAll("button.rm").forEach((b) => { b.onclick = () => removeFiling(b.dataset.acc, filer); });
 }
 

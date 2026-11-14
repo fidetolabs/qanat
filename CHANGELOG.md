@@ -1,5 +1,73 @@
 # Changelog
 
+## Unreleased
+
+**Running the transforms used to mean running all of them over everything.** Ingest one 10-Q and
+Qanat re-parsed every filing held, and rebuilt `normalized.facts` and `normalized.spans` from
+scratch. The work grew with the corpus and not with what arrived, and a whole-table rebuild writes
+over rows that have already been answered with — which is what
+*data once served is never replaced automatically* refuses. Found while driving the pages by hand.
+
+### A pass can be the size of what is missing
+
+`catalog.pending` says which held filings have no facts, no sections, or no value for a metric. It
+is `progress`'s three rules asked of the whole project rather than one filer, and the metric rule
+now lives in one place so the two cannot disagree. Served at `GET /api/pending`, and not as an MCP
+tool: an agent asks `read_company` and reads the counts, which is exactly where `progress` already
+sits.
+
+`run` takes a scope. `{"pending": true}` works it out — each parser gets the filings missing its
+output, a metric runs when some filing has no value, and **a transform with nothing to do is not run
+at all**, so it leaves no execution behind. `{"kind": "facts", "documents": [...]}` is one filing's
+worth of one job; the caller names the kind and the project says which definition that is.
+
+**The scope is applied in `ctx.read`, so a project's existing transform scripts need no edit.** The
+scaffolded parsers loop over `ctx.read("raw.documents")` and build a frame from what they are
+handed. Hand them three documents and they are a three-document pass.
+
+**And the write no longer rebuilds the table.** `Store.replace_rows_for` drops the scoped documents'
+rows and appends the new ones under one lock, so every other filing's rows are not touched at all.
+That is the half that is about served rows rather than about speed.
+
+What it refuses, by name rather than by silence: a screen cannot be narrowed (it reads the whole
+graph as it stood on a day); an ingestion job takes no scope; a transform whose output carries no
+`document` column cannot say which of its rows a scoped pass owns; and `ctx.sql` naming the
+documents table during a scoped pass is refused the same way it is refused during a screen — it
+would read around the scope. **`{"documents": []}` does nothing** rather than falling through to a
+full re-parse.
+
+**A SQL transform cannot be narrowed, and that is not an error.** It names its own inputs, so
+`{"pending": true}` runs it whole and says so. Only an explicitly named definition *and* scope is
+refused — there the caller asked for something that cannot be honoured.
+
+**A whole pass is still what `POST /api/run {}` and the clock do.** Re-reading every document is how
+a parser change is applied, the stored bytes exist for it, and nothing here takes it away.
+
+### The pages ask for what is missing, and say when they are working
+
+The transform button on Find & ingest is gone. It was the same action as the one on What I hold and
+the worse place for it: that page chooses filings and cannot say what else in the project is still
+missing something, so it could only ever offer a pass over everything. The sentence after a landing
+names where to go instead.
+
+On What I hold the button is enabled only when something is pending and says how much, disabled with
+*nothing to transform* when it is not. Each filing row carries a control per kind — facts, sections,
+metrics — shown only where that kind is missing, and never on a form with no section vocabulary,
+because n/a is not work to do. A running control becomes a spinner, the row's other controls go
+quiet, and when it ends the page is redrawn **from the server**: a count the page worked out itself
+is a count that can be wrong.
+
+### One search, several form types
+
+`find_filings` and `GET /api/filings/find` take one form or several, so a filer's 10-K and 10-Q
+history comes back as one list instead of two searches whose results cannot be read together. The
+page's dropdown is a row of checkboxes; ticking none still means every form. `limit` keeps its
+meaning — the newest N per company across the forms asked for, not N of each, because a per-form cap
+cuts the history at a different date for each form.
+
+Finding stays unrestricted and ingesting stays narrow: an 8-K in the results is still marked
+`not today`.
+
 ## 0.12.2 — 2026-11-10
 
 **The documents had drifted off the code, and three of them agreed with each other.** Found by

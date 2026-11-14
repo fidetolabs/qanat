@@ -72,6 +72,19 @@ button { font: 13px var(--sans); padding: 6px 12px; border-radius: 6px; border: 
 button.ghost { background: var(--card); color: var(--accent); }
 button.danger { background: var(--card); color: var(--bad); border-color: var(--bad); }
 button:disabled { opacity: .45; cursor: not-allowed; }
+/* A control inside a table cell, beside the mark it would change. */
+button.tiny { font: 11px var(--mono); padding: 1px 6px; border-radius: 4px; margin-left: 4px; }
+/* What a pass did, under the button that ran it. */
+.ran { font: 12px var(--mono); }
+
+/* **A pass is running.** The control it was triggered from becomes this, so the
+   mark is where the person looked rather than on the far side of the screen.
+   The pass is synchronous, so this lasts exactly as long as the request. */
+.spin { display: inline-block; width: 11px; height: 11px; vertical-align: -1px;
+        border: 2px solid currentColor; border-right-color: transparent;
+        border-radius: 50%; animation: spin .7s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation-duration: 2.4s; } }
 
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -79,6 +92,13 @@ th { font-weight: 600; color: var(--muted); font-size: 12px; }
 td.num { text-align: right; }
 tr.pick:hover { background: var(--hover); cursor: pointer; }
 tr.sel { background: var(--soft); }
+
+/* The form picker: several forms, ticked. Reads as one control beside the
+   company box rather than four loose checkboxes. */
+.forms { display: inline-flex; gap: 2px; align-items: center; border: 1px solid var(--line); border-radius: 6px; padding: 2px 4px; }
+.forms label { display: inline-flex; gap: 4px; align-items: center; font: 12px var(--mono); color: var(--muted); padding: 2px 4px; white-space: nowrap; cursor: pointer; }
+.forms input { margin: 0; }
+.forms label:has(input:checked) { color: var(--fg); }
 
 .mark { display: inline-block; min-width: 64px; padding: 1px 6px; border-radius: 4px; font: 12px var(--mono); text-align: center; }
 .mark.yes { background: var(--yes-bg); color: var(--ok); }
