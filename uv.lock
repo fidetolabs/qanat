@@ -1454,7 +1454,7 @@ wheels = [
 
 [[package]]
 name = "qanat-fdtl"
-version = "0.12.2"
+version = "0.13.0"
 source = { editable = "." }
 dependencies = [
     { name = "croniter" },

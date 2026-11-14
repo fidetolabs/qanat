@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.13.0 — 2026-11-14
 
 **Running the transforms used to mean running all of them over everything.** Ingest one 10-Q and
 Qanat re-parsed every filing held, and rebuilt `normalized.facts` and `normalized.spans` from
