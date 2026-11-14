@@ -18,7 +18,7 @@ import pandas as pd
 import pytest
 
 from qanat import runner
-from qanat.catalog import pending
+from qanat.catalog import pending, progress
 from qanat.project import load
 from qanat.store import Store
 
@@ -69,10 +69,33 @@ def run(ctx):
     return pd.DataFrame(rows)
 '''
 
+#: **One row per subject per filing day**, which is the shape the scaffold ships
+#: and the shape that makes a metric answerable as of a past date. A metric
+#: collapsing to one row per subject could not show the bug this file holds:
+#: that a backfilled filing must get a row of its own.
+#: The spans producer writes the columns the reading tools read, so `progress`
+#: works over this project and the strict metric rule can be checked against
+#: what the page actually draws.
+SPANS_PARSER = '''\
+import pandas as pd
+
+
+def run(ctx):
+    docs = ctx.read("raw.documents")
+    with open(ctx.root / "parsed-spans.log", "a") as fh:
+        for d in docs.itertuples():
+            fh.write(f"{d.id}\\n")
+    rows = [{"document": str(d.id), "section": "Item 1", "char_start": 0,
+             "char_end": 100, "n_chars": 100, "rule": "ordered",
+             "text": "Item 1. Business", "as_of": d.published_at}
+            for d in docs.itertuples()]
+    return pd.DataFrame(rows)
+'''
+
 MARGIN_SQL = """\
-SELECT subject, max(as_of) AS date, max(value) AS value
+SELECT subject, CAST(as_of AS DATE) AS date, max(value) AS value
 FROM normalized__facts
-GROUP BY subject
+GROUP BY subject, CAST(as_of AS DATE)
 """
 
 
@@ -82,8 +105,7 @@ def build(root: Path) -> Path:
     (root / "transforms" / "metrics").mkdir(parents=True)
     (root / "transforms" / "parse_facts.py").write_text(
         PARSER.format(log="parsed-facts.log", col="concept"))
-    (root / "transforms" / "parse_spans.py").write_text(
-        PARSER.format(log="parsed-spans.log", col="section"))
+    (root / "transforms" / "parse_spans.py").write_text(SPANS_PARSER)
     (root / "transforms" / "metrics" / "margin.sql").write_text(MARGIN_SQL)
     (root / "data").mkdir()
     return root
@@ -318,10 +340,10 @@ def test_a_metric_runs_whole_and_replaces_only_its_own_keys(ready):
     assert len(other) == 1 and float(other["value"].iloc[0]) == 9.0
 
 
-def test_a_metric_every_filing_already_has_is_not_run(ready):
+def test_a_metric_nothing_has_moved_under_is_not_run(ready):
     store, project, root = ready
     out = runner.run(store, project, root, pending=True)
-    assert "already has a value" in \
+    assert "nothing it reads has moved" in \
         next(s["why"] for s in out["skipped"] if s["definition"] == "margin")
 
 
@@ -503,3 +525,108 @@ def test_what_the_metrics_wait_on_is_read_off_the_project(ready):
         "SELECT subject, max(as_of) AS date, 1.0 AS value FROM normalized__spans GROUP BY subject")
     other, _ = load(str(root))
     assert _metrics_wait_on(other) == ["sections"]
+
+
+# ------------------- a metric is stale, not unreached (T-06, and the issue it
+# ------------------- fixes: a filing reaching a metric it never contributed to)
+def test_a_filing_reaches_a_metric_only_at_its_own_date(ready):
+    """The mark sits beside Facts and Sections and must mean the same kind of thing.
+
+    It used to ask whether the filer had a value dated at or after this filing,
+    so **one newer filing marked every older one done** -- including filings
+    nothing had parsed.
+    """
+    store, project, _root = ready
+    a_filing(store, "A26", "2026-08-01")
+
+    row = next(r for r in pending(store, project)["filings"] if r["document"] == "A26")
+    assert row["metrics"] == ["margin"], "a newer filing's value marked this one done"
+
+    drawn = {r["document"]: r for r in progress(store, project, CIK)["filings"]}
+    assert drawn["A26"]["metrics"] == [], "progress and pending disagree"
+    assert drawn["A25"]["metrics"] == ["margin"], "a filing with its own row reads as reached"
+
+
+def test_backfilling_a_filing_writes_its_metric_row(ready):
+    """The regression this plan introduced, as a test.
+
+    The facts landed and the metric was skipped, so the row it should have
+    written was missing for good -- nothing re-runs a transform that said `ok`.
+    """
+    store, project, root = ready
+    a_filing(store, "A23", "2023-11-01")        # older than everything held
+
+    out = runner.run(store, project, root, pending=True)
+    assert out["ok"], out
+    ran = {r["definition"] for r in out["results"]}
+    assert "margin" in ran, "the metric was skipped over a backfilled filing"
+
+    days = {str(d)[:10] for d in store.read("metrics.margin")["date"]}
+    assert "2023-11-01" in days, "the backfilled filing never got its own row"
+    assert {"2024-11-01", "2025-11-01"} <= days, "the rows already served are gone"
+
+
+def test_pressing_it_twice_over_a_backfill_writes_nothing_the_second_time(ready):
+    store, project, root = ready
+    a_filing(store, "A23", "2023-11-01")
+    runner.run(store, project, root, pending=True)
+
+    again = runner.run(store, project, root, pending=True)
+    assert again["results"] == [] and again["note"] == "nothing was pending"
+    assert pending(store, project)["counts"] == {
+        "facts": 0, "sections": 0, "filings": 0, "stale": 0}
+
+
+def test_a_metric_that_ran_and_found_nothing_does_not_hold_the_button_open(ready):
+    """Otherwise the strict rule makes the button permanent.
+
+    A filing a formula legitimately yields no value for would sit in the pending
+    list on every pass, and *nothing to transform* would never come back.
+    """
+    store, project, root = ready
+    # A formula that yields nothing before 2024 -- the shape of a metric that
+    # needs history a filing does not have behind it.
+    (root / "transforms" / "metrics" / "margin.sql").write_text(
+        "SELECT subject, CAST(as_of AS DATE) AS date, max(value) AS value "
+        "FROM normalized__facts WHERE as_of >= DATE '2024-01-01' "
+        "GROUP BY subject, CAST(as_of AS DATE)")
+    project, _ = load(str(root))
+    a_filing(store, "A23", "2023-11-01")
+
+    runner.run(store, project, root, pending=True)
+
+    left = pending(store, project)
+    row = next((r for r in left["filings"] if r["document"] == "A23"), None)
+    drawn = {r["document"]: r for r in progress(store, project, CIK)["filings"]}
+    assert drawn["A23"]["metrics"] == [], "A23 is before the cutoff and has no value"
+    assert row is None, "a filing with no value to have is not listed as work"
+    assert left["counts"]["filings"] == 0, "the button would never go quiet"
+    assert left["stale"] == [], "the metric ran; it is not behind anything"
+
+
+def test_stale_is_read_off_the_run_log_and_not_the_row_dates(ready):
+    """`freshness` compares the newest day each side holds and is blind to a backfill."""
+    from qanat.catalog import freshness, stale
+
+    store, project, root = ready
+    assert stale(store, project) == []
+
+    a_filing(store, "A23", "2023-11-01")
+    runner.run(store, project, root, kind="facts", documents=["A23"])
+
+    margin = next(s for s in project.transform_job_definitions if s.id == "margin")
+    assert freshness(store, project, margin).get("behind") is False, \
+        "the maxima did not move, which is why freshness cannot see this"
+    assert "margin" in stale(store, project), "the run log says its input was rewritten"
+
+
+def test_a_metric_runs_in_the_same_press_that_parses_the_facts_it_reads(ready):
+    """The plan is made before anything runs, so the loop has to revive it."""
+    store, project, root = ready
+    a_filing(store, "A23", "2023-11-01")
+
+    out = runner.run(store, project, root, pending=True)
+    ran = [r["definition"] for r in out["results"]]
+    assert ran.index("parse_facts") < ran.index("margin")
+    assert "margin" not in {s["definition"] for s in out["skipped"]}, \
+        "a transform that ran was also reported as skipped"
