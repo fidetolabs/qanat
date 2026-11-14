@@ -184,13 +184,13 @@ def progress(store: Store, project: Project, filer: str,
     # **The metric rule lives in one place**, because `pending` asks the same
     # question of the whole project and the two must not be able to disagree
     # about whether a filing has reached a metric.
-    newest = _newest_metric_dates(store, project)
+    days = _metric_days(store, project)
 
     rows = []
     for f in held["filings"]:
         facts = int((f.get("facts") or {}).get("total") or 0)
         sections = f.get("sections")
-        reached = _metrics_reached(newest, ids, f["filed"])
+        reached = _metrics_reached(days, ids, f["filed"])
         rows.append({
             "document": f["document"], "form": f["form"], "filed": f["filed"],
             "period_end": f["period_end"],
@@ -199,7 +199,7 @@ def progress(store: Store, project: Project, filer: str,
             "sections": None if sections is None else len(sections),
             "metrics": reached,
         })
-    return {"filer": who, "metrics": sorted(newest), "filings": rows}
+    return {"filer": who, "metrics": sorted(days), "filings": rows}
 
 
 def _corpus_ref(project: Project, which: str) -> str:
@@ -244,41 +244,74 @@ def _documents_with_a_row(store: Store, ref: str,
     return {str(x) for x in got["d"]}
 
 
-def _newest_metric_dates(store: Store, project: Project) -> dict[str, dict[str, str]]:
-    """Per metric, the newest day it holds for each subject.
+def _metric_days(store: Store, project: Project) -> dict[str, set[tuple[str, str]]]:
+    """Per metric, every `(subject, date)` it holds a row for.
 
-    The rule is `progress`'s and this is the project-wide shape of it: a filing
-    has reached a metric when that metric holds a value for the filer dated on
-    or after the day the filing was filed -- the value a read as of that day
-    would see.
+    **The join `removal.py` already makes.** A metric row is keyed by subject and
+    date and names no filing, so this pair is the only thing that ties one to a
+    filing -- and it is what `removal` resolves to say which metric values a
+    removal takes with it. One aggregate per metric table, never a whole table.
     """
-    out: dict[str, dict[str, str]] = {}
+    out: dict[str, set[tuple[str, str]]] = {}
     for mid in project.metric_ids():
         ref = project.metric_ref(mid)
-        by_subject: dict[str, str] = {}
+        days: set[tuple[str, str]] = set()
         if ref and store.table_info(ref) is not None:
             got = store.query(
-                f"SELECT CAST(subject AS VARCHAR) AS s, CAST(max(date) AS VARCHAR) AS d "
-                f"FROM {store.readable(ref)} GROUP BY 1")
+                f"SELECT DISTINCT CAST(subject AS VARCHAR) AS s, "
+                f"CAST(date AS VARCHAR) AS d FROM {store.readable(ref)}")
             for r in got.itertuples():
                 if r.d is not None and str(r.d) not in ("NaT", "None", "nan"):
-                    by_subject[str(r.s)] = str(r.d)[:10]
-        out[mid] = by_subject
+                    days.add((str(r.s), str(r.d)[:10]))
+        out[mid] = days
     return out
 
 
-def _metrics_reached(newest: dict[str, dict[str, str]], subjects: Iterable[str],
+def _metrics_reached(days: dict[str, set[tuple[str, str]]], subjects: Iterable[str],
                      filed: str) -> list[str]:
-    """Which metrics this filing has reached.
+    """Which metrics hold a row for this filing.
 
-    **One rule, read by `progress` and by `pending`.** A filing has reached a
-    metric when that metric holds a value for the filer dated on or after the day
-    it was filed -- the value a read as of that day would see.
+    **One rule, read by `progress` and by `pending`**, and a strict one: the
+    metric has a row at this filing's own date, not merely a newer one for the
+    same filer.
+
+    It used to ask whether the filer had a value dated at or after this day --
+    *the value a read as of that day would see.* That sentence is true and it is
+    not what the column beside `Facts` and `Sections` means: **one newer filing
+    marked every older one done**, including filings nothing had parsed. Worse,
+    `pending` read the same answer to decide whether the metric had work, so an
+    older filing's facts could land and the metric never ran over them.
     """
     ids = [s for s in subjects if s]
     day = str(filed)[:10]
-    return sorted(mid for mid, by_subject in newest.items()
-                  if any((by_subject.get(s) or "") >= day for s in ids))
+    return sorted(mid for mid, held in days.items()
+                  if any((s, day) in held for s in ids))
+
+
+def stale(store: Store, project: Project) -> list[str]:
+    """Which transforms have been overtaken by something they read.
+
+    **Asked of the run log, not of the rows.** `table_info().updated_at` is
+    `max(ended_at)` over the successful executions that wrote a table, so this is
+    *has anything I read been written since I last ran* -- which is the question,
+    and which catches a filing backfilled into the middle of a range.
+
+    `freshness` is the other one and stays: it compares the newest **day** each
+    side holds, which answers *is the tail current* and is blind to a backfill,
+    because adding an older filing moves neither maximum.
+    """
+    def wrote(ref: str) -> str | None:
+        info = store.table_info(ref)
+        return info.updated_at if info else None
+
+    out = []
+    for s in project.transform_job_definitions:
+        mine = [d for d in (wrote(w) for w in s.writes) if d]
+        theirs = [d for d in (wrote(r) for r in s.reads) if d]
+        # Never written at all, with an input that has been: it has work.
+        if theirs and (not mine or max(mine) < max(theirs)):
+            out.append(s.id)
+    return out
 
 
 def _metrics_wait_on(project: Project) -> list[str]:
@@ -374,10 +407,15 @@ def pending(store: Store, project: Project,
     except CatalogError as exc:
         spans_note = str(exc)
 
-    newest = _newest_metric_dates(store, project)
+    days = _metric_days(store, project)
     waits_on = _metrics_wait_on(project)
+    # **What has work to do, asked per transform.** A metric is not per-filing:
+    # its rows are keyed by subject and date, and whether it should run again is
+    # a question about the run log, not about any one filing.
+    behind = stale(store, project)
 
-    rows, counts = [], {"facts": 0, "sections": 0, "metrics": 0, "filings": 0}
+    rows, counts = [], {"facts": 0, "sections": 0, "filings": 0,
+                        "stale": len(behind)}
     for r in held.itertuples():
         doc, filed = str(r.document), str(r.filed)[:10]
         subjects = {str(x) for x in (r.filer, r.ticker) if x and str(x) != "None"}
@@ -390,7 +428,7 @@ def pending(store: Store, project: Project,
         # n/a is a form with no vocabulary, and it gets no key at all.
         if spans_note is None and vocabulary(row["form"]):
             row["sections"] = doc not in has_spans
-        reached = set(_metrics_reached(newest, subjects, filed))
+        reached = set(_metrics_reached(days, subjects, filed))
         row["metrics"] = [mid for mid in mids if mid not in reached]
 
         # **What this filing cannot be asked for yet, and why.** A metric reads
@@ -410,12 +448,16 @@ def pending(store: Store, project: Project,
 
         counts["facts"] += int(row["facts"])
         counts["sections"] += int(row.get("sections", False))
-        counts["metrics"] += len(row["metrics"])
-        if row["facts"] or row.get("sections") or row["metrics"]:
+        # **A filing is listed for what it is missing of its own.** Its metrics
+        # are reported either way, because the mark on the page is per filing --
+        # but a metric that has already run and found nothing here is not work,
+        # or the button would never go quiet.
+        if row["facts"] or row.get("sections") or (row["metrics"] and behind):
             counts["filings"] += 1
             rows.append(row)
 
-    out: dict[str, Any] = {"counts": counts, "metrics": mids, "filings": rows}
+    out: dict[str, Any] = {"counts": counts, "metrics": mids, "stale": behind,
+                           "filings": rows}
     if spans_note:
         out["sections_unavailable"] = spans_note
     return out

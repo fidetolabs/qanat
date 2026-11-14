@@ -452,17 +452,25 @@ async function holdings(view, [filer]) {
     api("/api/companies?limit=200"),
     api("/api/pending").catch((e) => ({ counts: {}, filings: [], unavailable: e.message })),
   ]);
+  // **Two kinds of work, and they are not the same question.** A filing can be
+  // missing its own facts or sections. A transform can have been overtaken by
+  // something it reads -- which is per transform, not per filing, because a
+  // metric row is keyed by subject and date and names no filing at all.
   const n = left.counts?.filings || 0;
+  const behind = (left.stale || []).length;
+  const parts = [];
+  if (n) parts.push(`${n} filing${n > 1 ? "s" : ""} missing facts or sections`);
+  if (behind) parts.push(`${behind} transform${behind > 1 ? "s" : ""} behind what it reads`);
   const why = left.unavailable ? left.unavailable
-    : n ? `${n} filing${n > 1 ? "s" : ""} still ${n > 1 ? "need" : "needs"} facts, sections or metrics`
-        : "nothing to transform";
+    : parts.length ? parts.join(" · ") : "nothing to transform";
+  const work = n || behind;
   // The account of the pass that just ran, put back after the redraw it caused.
   const last = report(LAST_PASS); LAST_PASS = null;
   view.innerHTML = `
     <h1>What I hold</h1>
     <p class="lede">Every company with filings here, and how far each filing has got: raw → facts → sections → metrics.</p>
     <div class="row" style="margin-bottom:4px">
-      <button id="run" class="ghost" ${n && !left.unavailable ? lock("run") : `disabled title="${h(why)}"`}>Run the transforms</button>
+      <button id="run" class="ghost" ${work && !left.unavailable ? lock("run") : `disabled title="${h(why)}"`}>Run the transforms</button>
       <span class="muted">${h(why)}</span></div>
     <div style="margin-bottom:12px">${last}</div>
     <div class="split">
@@ -475,7 +483,7 @@ async function holdings(view, [filer]) {
 
   const [p, mine] = await Promise.all([
     api(`/api/companies/${encodeURIComponent(filer)}/filings`),
-    api(`/api/pending?filer=${encodeURIComponent(filer)}`).catch(() => ({ filings: [] })),
+    api(`/api/pending?filer=${encodeURIComponent(filer)}`).catch(() => ({ filings: [], stale: [] })),
   ]);
   // Which of this filer's filings are missing what, keyed by document, from the
   // server. A cell with no entry has reached its kind and gets no control.
@@ -486,9 +494,16 @@ async function holdings(view, [filer]) {
   // its facts are parsed runs a formula over rows that are not there -- `ok`, no
   // rows, and the mark exactly where it was. The server says what a filing is
   // waiting on; the page shows the reason and the Facts control is the next cell along.
+  const stale = new Set(mine.stale || []);
   const cell = (f, kind, drawn) => {
     const row = todo[f.document] || {};
-    const due = kind === "metrics" ? (row.metrics || []).length > 0 : row[kind] === true;
+    // **A metric control appears only where running it would change something.**
+    // The filing has no row of its own *and* the metric is behind what it reads.
+    // Without the second half, a filing a formula legitimately yields nothing
+    // for would show a control on every pass and the button would never rest.
+    const due = kind === "metrics"
+      ? (row.metrics || []).some((m) => stale.has(m))
+      : row[kind] === true;
     if (!due) return drawn;
     const { label } = KINDS.find((k) => k.key === kind);
     const waiting = (row.blocked || {})[kind];

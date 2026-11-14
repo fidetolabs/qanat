@@ -472,9 +472,16 @@ def _plan(store: Store, project: Project, root: Path, documents: Sequence[str] |
         "facts": [r["document"] for r in rows if r.get("facts")],
         "sections": [r["document"] for r in rows if r.get("sections")],
     }
-    metrics_left = {m for r in rows for m in r.get("metrics", [])}
+    # **A metric runs when it is stale, not when some filing has no value.**
+    # Asking the per-filing question here is what let an older filing's facts
+    # land while the metric was skipped -- and the row it should have written
+    # was then missing for good, because nothing re-runs a transform that
+    # reported `ok`. Staleness is read off the run log, so it catches a filing
+    # backfilled into the middle of a range, which a comparison of row dates
+    # cannot. Anything that is neither parser nor metric takes the same rule.
+    behind = set(left.get("stale") or [])
     for s in project.transform_job_definitions:
-        kind, mid = _what_it_is(project, s)
+        kind, _mid = _what_it_is(project, s)
         if kind in ("facts", "sections"):
             if not want[kind]:
                 skip[s.id] = f"no filing is missing {kind}"
@@ -483,14 +490,13 @@ def _plan(store: Store, project: Project, root: Path, documents: Sequence[str] |
             else:
                 scope[s.id] = None
                 whole.add(s.id)
-        elif kind == "metric":
-            if mid in metrics_left:
-                scope[s.id] = None
-            else:
-                skip[s.id] = f"every filing already has a value for '{mid}'"
-        else:
-            # Decided during the pass, once it is known whether an input moved.
+        elif s.id in behind:
             scope[s.id] = None
+        else:
+            # Not stale now. A transform earlier in this pass may still write
+            # something it reads, and the loop revives it if one does.
+            scope[s.id] = None
+            skip[s.id] = "nothing it reads has moved since it last ran"
     counts["ran_whole"] = sorted(whole)
     return scope, skip, counts
 
@@ -524,15 +530,14 @@ def run_all(
     """
     results: list[RunResult] = []
     scope, skip, counts = _plan(store, project, root, documents, pending)
-    for tid, why in skip.items():
-        if on_skip:
-            on_skip(tid, why)
     for tid in counts.get("ran_whole", []):
         if on_whole:
             on_whole(tid)
-    #: Tables something wrote in this pass. A transform that is neither a parser
-    #: nor a metric has no notion of pending, so during a `pending` pass it runs
-    #: when one of its own inputs moved and sits still when none did.
+    #: Tables something wrote in this pass. **A plan is made before anything
+    #: runs**, so a transform it saw nothing for can still be revived by an
+    #: earlier transform in the same pass writing one of its inputs. That is why
+    #: the skips are reported at the end and not here: a transform that ran must
+    #: not also be listed as skipped.
     moved: set[str] = set()
     if ingest:
         for d in project.ingestion_job_definitions:
@@ -549,12 +554,13 @@ def run_all(
         if only is not None and transform.id not in only:
             continue
         if transform.id in skip:
-            continue
-        if pending and _what_it_is(project, transform)[0] == "other" \
-                and not (set(transform.reads) & moved):
-            if on_skip:
-                on_skip(transform.id, "nothing it reads moved in this pass")
-            continue
+            # Planned as having nothing to do -- unless a transform earlier in
+            # this pass wrote one of its inputs, which the plan could not know
+            # in advance. That is how a metric runs in the same press that
+            # parses the facts it reads.
+            if not (pending and (set(transform.reads) & moved)):
+                continue
+            skip.pop(transform.id, None)
         stale_inputs = sorted(set(transform.reads) & broken)
         if stale_inputs:
             store.event("warn", transform.id,
@@ -576,6 +582,10 @@ def run_all(
             moved.update(results[-1].targets)
         if on_job:
             on_job(results[-1])
+    # Whatever the plan passed over and the pass never revived.
+    for tid, why in skip.items():
+        if on_skip:
+            on_skip(tid, why)
     return results
 
 

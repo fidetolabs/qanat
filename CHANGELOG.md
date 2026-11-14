@@ -43,6 +43,35 @@ refused — there the caller asked for something that cannot be honoured.
 **A whole pass is still what `POST /api/run {}` and the clock do.** Re-reading every document is how
 a parser change is applied, the stored bytes exist for it, and nothing here takes it away.
 
+### A metric is stale, not unreached
+
+**A filing used to read as having reached a metric when the filer merely had a newer value.** A
+metric row is keyed by subject and date and names no filing, so the page had to guess — and the
+guess it made was *does this company have any value dated at or after this filing's date*. One
+newer filing therefore marked every older one done, including filings nothing had parsed.
+
+**And the same guess decided whether the metric transform had work.** An older filing's facts could
+land while the metric was skipped, so the row it should have written was missing for good. Nothing
+re-runs a transform that reported `ok`. Before the scoped pass, `Run the transforms` re-ran
+everything and this could not happen — the skip is what introduced it.
+
+Three questions now, each asked of the thing it is about:
+
+| Question | Rule |
+| --- | --- |
+| has *this filing* reached a metric? | the metric holds a row at `(subject, that filing's date)` — the join `removal.py` already makes |
+| does *this transform* have work? | a table it reads was written after the tables it writes, read off `updated_at`, which is `max(ended_at)` over the successful executions that wrote it |
+| should a *control* be offered? | the filing has no row **and** the metric is behind something |
+
+**Staleness comes off the run log and not off row dates**, because `freshness` compares the newest
+*day* each side holds and a backfilled filing moves neither maximum. The third rule is what stops
+the strict first one from making the button permanent: a filing a formula legitimately yields
+nothing for shows `0 of 1`, offers no control, and does not hold the button open.
+
+`counts.metrics` is gone from `/api/pending` and `counts.stale` and `stale` take its place. It
+summed a per-filing answer to a question that is not per-filing, and that sum is what did the
+damage.
+
 ### A metric reads facts, so it cannot be asked for a filing that has none
 
 The row control for metrics was drawn whenever a filing had no metric value,

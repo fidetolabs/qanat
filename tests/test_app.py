@@ -213,9 +213,10 @@ def test_nothing_is_pending_when_every_filing_has_been_transformed(app):
 
     s = app.app.state.qanat_session
     out = pending(s.store, s.project)
-    assert out["counts"] == {"facts": 0, "sections": 0, "metrics": 0, "filings": 0}
+    assert out["counts"] == {"facts": 0, "sections": 0, "filings": 0, "stale": 0}
     assert out["filings"] == []
     assert out["metrics"] == ["pe", "roe"]
+    assert out["stale"] == [], "nothing has been overtaken by what it reads"
 
 
 def test_a_freshly_ingested_filing_is_the_only_thing_pending(app):
@@ -232,7 +233,10 @@ def test_a_freshly_ingested_filing_is_the_only_thing_pending(app):
     assert row["facts"] is True and row["sections"] is True
     assert row["metrics"] == ["pe", "roe"]
     assert row["form"] == "10-Q" and row["ticker"] == "AAPL"
-    assert out["counts"] == {"facts": 1, "sections": 1, "metrics": 2, "filings": 1}
+    # **`counts` has no per-filing metric total.** Whether a metric should run
+    # again is a question about the run log, not a sum over filings -- summing it
+    # is what let a backfilled filing be skipped.
+    assert out["counts"] == {"facts": 1, "sections": 1, "filings": 1, "stale": 0}
 
 
 def test_a_form_with_no_section_vocabulary_is_never_pending_sections(app):
@@ -356,7 +360,7 @@ def test_pending_reads_no_whole_table(app, monkeypatch):
         if "normalized__facts" in sql or "normalized__spans" in sql:
             assert "DISTINCT CAST(document" in sql, sql
         if "metrics__" in sql:
-            assert "max(date)" in sql and "GROUP BY" in sql, sql
+            assert "DISTINCT" in sql and "date" in sql, sql
 
 
 # ---------------------------------------------------- the transform controls
@@ -389,6 +393,22 @@ def test_the_page_reads_whether_there_is_anything_to_do(app):
     assert "/api/pending?filer=" in js
     holdings = js[js.index("async function holdings"):js.index("async function removeFiling")]
     assert "nothing to transform" in holdings
+
+
+def test_a_metric_control_appears_only_where_running_it_would_change_something():
+    """A filing with no value for a metric that is not behind anything has been
+    through it and simply has no number. That is `0 of 1`, not work pending."""
+    js = APP_JS.read_text()
+    assert "const stale = new Set(mine.stale || [])" in js
+    assert "(row.metrics || []).some((m) => stale.has(m))" in js
+
+
+def test_the_button_counts_two_kinds_of_work():
+    """Per-filing work and per-transform work are different questions."""
+    js = APP_JS.read_text()
+    assert "missing facts or sections" in js
+    assert "behind what it reads" in js
+    assert "const work = n || behind" in js
 
 
 def test_a_blocked_control_is_drawn_disabled_with_its_reason(app):
