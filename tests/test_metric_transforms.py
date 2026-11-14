@@ -25,12 +25,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pandas as pd
 import pytest
 from conftest import write_project_text
 
 from qanat import metrics
 from qanat.project import load, validate
-from qanat.runner import run_all
+from qanat.runner import run_all, run_definition
 from qanat.store import Store
 
 ARCHITECTURE = """\
@@ -61,7 +62,8 @@ ingestion_job_definitions:
 
 #: `price / EPS`, carrying the price's own date. The shape of a real metric.
 PER = """\
-SELECT pr.subject AS subject, pr.as_of AS date, pr.close / f.eps AS value
+SELECT pr.subject AS subject, pr.as_of AS date, pr.close / f.eps AS value,
+       f.document AS document, f.as_of AS known
 FROM raw__prices pr
 JOIN raw__facts f ON f.subject = pr.subject
 """
@@ -69,13 +71,15 @@ JOIN raw__facts f ON f.subject = pr.subject
 #: A metric computed from another metric. The reason a metric is a table.
 PER_RANK = """\
 SELECT subject, date,
-       CAST(rank() OVER (PARTITION BY date ORDER BY value) AS DOUBLE) AS value
+       CAST(rank() OVER (PARTITION BY date ORDER BY value) AS DOUBLE) AS value,
+       document, known
 FROM metrics__per
 """
 
 #: The date arrives as a parameter and it collapses to one row per subject.
 #: Refused: it would store nothing, so there would be nothing to trace.
-RESCALED = ("SELECT subject, max(eps) AS value FROM raw__facts "
+RESCALED = ("SELECT subject, max(eps) AS value, max(document) AS document, "
+            "max(as_of) AS known FROM raw__facts "
             "WHERE CAST(as_of AS DATE) <= :as_of GROUP BY 1")
 
 
@@ -86,7 +90,8 @@ def ready(tmp_path: Path):
     store_line = "./data" if STORE_KIND == "parquet" else "./data/qanat.duckdb"
     (tmp_path / "seed").mkdir(parents=True)
     (tmp_path / "seed" / "facts.csv").write_text(
-        "subject,eps,as_of\nAAPL,6.0,2024-01-01\nMSFT,10.0,2024-01-01\n")
+        "subject,eps,as_of,document\n"
+        "AAPL,6.0,2024-01-01,A24\nMSFT,10.0,2024-01-01,M24\n")
     (tmp_path / "seed" / "prices.csv").write_text(
         "subject,close,as_of\n"
         "AAPL,180,2024-05-03\nAAPL,186,2024-05-06\nMSFT,400,2024-05-03\n")
@@ -137,7 +142,7 @@ def test_it_lands_one_row_per_subject_per_date_with_no_name_or_version_column(re
     metrics.define(store, project, root, mid="per", sql=PER)
 
     got = store.read("metrics.per")
-    assert set(got.columns) == {"subject", "date", "value"}
+    assert set(got.columns) == {"subject", "date", "value", "document", "known"}
     assert len(got) == 3
     one = got[(got["subject"] == "AAPL") & (got["date"].astype(str) == "2024-05-03")]
     assert float(one["value"].iloc[0]) == 30.0, "180 / 6"
@@ -307,7 +312,8 @@ def test_a_project_with_no_metrics_stage_is_told_to_add_one(tmp_path: Path):
 
     store_line = "./data" if STORE_KIND == "parquet" else "./data/qanat.duckdb"
     (tmp_path / "seed").mkdir(parents=True)
-    (tmp_path / "seed" / "facts.csv").write_text("subject,eps,as_of\nAAPL,6.0,2024-01-01\n")
+    (tmp_path / "seed" / "facts.csv").write_text(
+        "subject,eps,as_of,document\nAAPL,6.0,2024-01-01,A24\n")
     (tmp_path / "seed" / "prices.csv").write_text("subject,close,as_of\nAAPL,180,2024-05-03\n")
     write_project_text(tmp_path, ARCHITECTURE.format(store=store_line).replace(
         "  - {id: metrics, kind: metrics}\n", "").replace(
@@ -359,3 +365,71 @@ def test_a_date_before_every_row_evaluates_nothing_rather_than_guessing(ready):
 
     got = metric_values(store, project, "per", "2024-01-15")
     assert got.empty, "nothing was public yet, so nothing is evaluated"
+
+
+# ---- a metric row names the filing it came from (the-metric-timeline T-01) ----
+def test_a_metric_row_carries_its_filing_and_the_day_it_became_public(ready):
+    """A row that cannot say where it came from cannot keep a restatement."""
+    project, root, store = ready
+    metrics.define(store, project, root, mid="per", sql=PER)
+
+    got = store.read("metrics.per")
+    assert {"document", "known"} <= set(got.columns)
+    assert set(got["document"]) == {"A24", "M24"}, "the filing the numbers came from"
+    assert str(got["known"].iloc[0])[:10] == "2024-01-01"
+
+
+def test_two_filings_speaking_about_one_date_leave_two_rows(ready):
+    """**The whole point of the key.** `(subject, date)` alone meant the second
+    filing to speak about a day replaced the first, and the number somebody had
+    already been shown was gone."""
+    project, root, store = ready
+    metrics.define(store, project, root, mid="per", sql=PER)
+    project, root = load(root)
+
+    # A second filing restates the same company's figure for the same day.
+    store.write("raw.facts", pd.DataFrame({
+        "subject": ["AAPL"], "eps": [9.0],
+        "as_of": pd.to_datetime(["2024-01-01"]), "document": ["A25"]}),
+        mode="append", key=["subject", "as_of", "document"])
+    assert run_definition(store, project, root, "per").ok
+
+    mine = store.read("metrics.per")
+    mine = mine[(mine["subject"] == "AAPL") & (mine["date"].astype(str) == "2024-05-03")]
+    by_doc = {r["document"]: round(float(r["value"]), 4) for _, r in mine.iterrows()}
+    assert by_doc == {"A24": 30.0, "A25": 20.0}, "one row per filing, neither lost"
+
+
+def test_the_key_is_subject_date_and_document(ready):
+    project, root, store = ready
+    metrics.define(store, project, root, mid="per", sql=PER)
+    project, _ = load(root)
+    assert project.definition("per").key == ["subject", "date", "document"]
+
+
+def test_a_formula_that_names_no_filing_is_refused_with_both_columns_named(ready):
+    project, root, store = ready
+    with pytest.raises(metrics.MetricError, match="document, known"):
+        metrics.define(store, project, root, mid="bare", sql=(
+            "SELECT pr.subject AS subject, pr.as_of AS date, pr.close AS value "
+            "FROM raw__prices pr"))
+
+
+def test_removing_a_filing_takes_its_own_metric_rows_and_leaves_a_restatement(ready):
+    """A restatement is another filing's row, and removing the filing that was
+    restated must not take it."""
+    from qanat import removal
+
+    project, root, store = ready
+    metrics.define(store, project, root, mid="per", sql=PER)
+    project, root = load(root)
+    store.write("raw.facts", pd.DataFrame({
+        "subject": ["AAPL"], "eps": [9.0],
+        "as_of": pd.to_datetime(["2024-01-01"]), "document": ["A25"]}),
+        mode="append", key=["subject", "as_of", "document"])
+    assert run_definition(store, project, root, "per").ok
+
+    hits = removal._metric_hits(store, project, "AAPL", "2024-01-01", "A24")
+    assert len(hits) == 1
+    assert hits[0]["where"] == "document = 'A24'", "exact, not by subject and date"
+    assert hits[0]["rows"] == 2, "A24 wrote a row for each price day"

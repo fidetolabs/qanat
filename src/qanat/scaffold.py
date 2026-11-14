@@ -140,7 +140,7 @@ transform_job_definitions:
     from: [normalized.facts]
     to:   [metrics.net_margin]
     script: transforms/metrics/net_margin.sql
-    key:  [subject, date]
+    key:  [subject, date, document]
     options:
       unit: ratio
       description: >
@@ -178,19 +178,19 @@ NET_MARGIN_SQL = """\
 -- yet. A stored row also names the execution that wrote it; a computed one has
 -- nothing to name.
 WITH annual AS (
-  SELECT subject, concept, value, as_of, period_end
+  SELECT subject, document, concept, value, as_of, period_end
   FROM normalized__facts
   WHERE dims = '{}' AND NOT is_instant
     AND date_diff('day', period_start, period_end) BETWEEN 350 AND 380
 ), ni AS (
-  SELECT subject, as_of, value,
+  SELECT subject, document, as_of, value,
          row_number() OVER (PARTITION BY subject, as_of
                             ORDER BY period_end DESC) AS rn
   FROM annual WHERE concept = 'us-gaap:NetIncomeLoss'
 ), rev AS (
   -- Both revenue tags are accepted and the contract one wins, because a filer
   -- tagging both means the same number twice.
-  SELECT subject, as_of, value,
+  SELECT subject, document, as_of, value,
          row_number() OVER (PARTITION BY subject, as_of
                             ORDER BY period_end DESC,
                             CASE concept
@@ -200,7 +200,12 @@ WITH annual AS (
     'us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax',
     'us-gaap:Revenues')
 ), reported AS (
-  SELECT ni.subject, ni.as_of, ni.value / NULLIF(rev.value, 0) AS value
+  -- `document` rides out beside the value, because a metric row has to say
+  -- which filing it came from. It is the filing whose numbers were used, not
+  -- the one whose date the row sits on -- those are the two sides of the join
+  -- below, and they are usually different filings.
+  SELECT ni.subject, ni.document, ni.as_of,
+         ni.value / NULLIF(rev.value, 0) AS value
   FROM ni JOIN rev
     ON rev.subject = ni.subject AND rev.as_of = ni.as_of AND rev.rn = 1
   WHERE ni.rn = 1
@@ -211,7 +216,13 @@ WITH annual AS (
 filing_days AS (SELECT DISTINCT subject, as_of FROM normalized__facts)
 SELECT d.subject,
        CAST(d.as_of AS DATE) AS date,
-       r.value               AS value
+       r.value               AS value,
+       -- the filing the number rests on, and the day it became public. `date`
+       -- is when the value became true; `known` is when anybody could see it.
+       -- For this formula they differ whenever a 10-Q carries forward a figure
+       -- an earlier 10-K reported.
+       r.document            AS document,
+       r.as_of               AS known
 FROM filing_days d
 ASOF JOIN reported r
   ON d.subject = r.subject AND d.as_of >= r.as_of

@@ -51,7 +51,8 @@ def project(tmp_path: Path) -> tuple[Project, Path, Store]:
     (tmp_path / "transforms" / "metrics").mkdir(parents=True)
     for m in ("pe", "roe"):
         (tmp_path / "transforms" / "metrics" / f"{m}.sql").write_text(
-            "SELECT subject, as_of AS date, close AS value FROM raw__prices")
+            "SELECT subject, as_of AS date, close AS value, "
+            "'prices' AS document, as_of AS known FROM raw__prices")
     (tmp_path / "data").mkdir()
     p, root = load(tmp_path)
     s = Store(p.store_url(root))

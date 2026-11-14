@@ -59,7 +59,8 @@ def build(root: Path) -> Path:
     for name in ("parse_facts", "split_sections"):
         (root / "transforms" / f"{name}.sql").write_text("SELECT * FROM raw__documents")
     (root / "transforms" / "metrics" / "pe.sql").write_text(
-        "SELECT subject, as_of AS date, close AS value FROM raw__prices")
+        "SELECT subject, as_of AS date, close AS value, "
+        "'prices' AS document, as_of AS known FROM raw__prices")
     (root / "transforms" / "metrics" / "roe.sql").write_text(
         "SELECT document AS subject, as_of AS date, value FROM normalized__facts")
     (root / "data").mkdir()
@@ -537,7 +538,8 @@ def test_a_value_traces_back_to_the_filing_under_it(app):
 
 def test_metrics_list_define_read_back_and_remove(app):
     assert {m["id"] for m in app.get("/api/metrics").json()["metrics"]} == {"pe", "roe"}
-    sql = "SELECT subject, as_of AS date, close * 2 AS value FROM raw__prices"
+    sql = ("SELECT subject, as_of AS date, close * 2 AS value, "
+           "'prices' AS document, as_of AS known FROM raw__prices")
     r = app.post("/api/metrics", json={"id": "double", "sql": sql, "unit": "USD"})
     assert r.status_code == 200, r.text
     assert app.get("/api/metrics/double/formula").json()["sql"].strip() == sql

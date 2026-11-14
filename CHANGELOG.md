@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased
+
+### A metric row names the filing it came from
+
+**A metric value was keyed by `(subject, date)`, so the second filing to speak about a day replaced
+the first.** A filer restates a year as a matter of routine, and the number somebody had already
+been shown was gone — which is what *data once served is never replaced automatically* refuses,
+reached through the key rather than through a job. The scaffold's own comment beside that key
+claimed the opposite was happening.
+
+A metric table now carries two more columns and a wider key:
+
+| | |
+| --- | --- |
+| `document` | the filing the value came from — the word facts and spans already use, deliberately not `source`, which on both of them means the connector that fetched the row |
+| `known` | the day that filing became public |
+| key | `(subject, date, document)`, so each filing's vintage is a key of its own and the store's `now` view keeps all of them |
+
+**`date` and `known` are two different days.** A value is *about* one and *known* from another. For
+a series dated by filing day they are the same column twice, which is why one was enough until a row
+could be restated.
+
+`define_metric` requires both columns and names both when a formula omits them. `transform_sql` —
+the wrapper every defined metric runs through — used to select exactly three columns and so dropped
+them however carefully a formula named them; it selects five now. The scaffolded `net_margin` carries
+the filing its annual figures came from, which is the one the ASOF join picked, not the one whose
+date the row sits on.
+
+`removal` takes a filing's metric rows by `document` instead of by `(subject, date)`, so removing a
+filing that was later restated no longer takes the restatement with it. A metric table with no
+`document` column falls back to the old join, which over-reports — and over-reporting what a
+removal takes is the safe direction, because the count is shown before it acts.
+
+**Not here:** the shipped `net_margin` still writes one row per date. It keeps only the newest year
+each filing reports and then picks one filing per date, so a restatement is not yet visible on the
+metric the product ships. That is its own task.
+
 ## 0.12.3 — 2026-11-14
 
 **Running the transforms used to mean running all of them over everything.** Ingest one 10-Q and
