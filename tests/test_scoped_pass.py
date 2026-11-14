@@ -630,3 +630,32 @@ def test_a_metric_runs_in_the_same_press_that_parses_the_facts_it_reads(ready):
     assert ran.index("parse_facts") < ran.index("margin")
     assert "margin" not in {s["definition"] for s in out["skipped"]}, \
         "a transform that ran was also reported as skipped"
+
+
+# ------------------ the timeline model: a point per filing date, shared freely
+def test_two_filings_on_the_same_day_both_read_as_reached(ready):
+    """A metric point belongs to a date, so every filing on that date has it.
+
+    One metric row and two filings is not a conflict -- the row is keyed by
+    subject and date, and both filings sit on that date.
+    """
+    store, project, root = ready
+    a_filing(store, "A26a", "2026-08-01", form="10-K")
+    a_filing(store, "A26b", "2026-08-01", form="10-K/A")
+    runner.run(store, project, root, pending=True)
+
+    drawn = {r["document"]: r for r in progress(store, project, CIK)["filings"]}
+    assert drawn["A26a"]["metrics"] == ["margin"]
+    assert drawn["A26b"]["metrics"] == ["margin"], "one date, so both filings reach it"
+    assert pending(store, project)["counts"]["filings"] == 0
+
+
+def test_every_filing_gets_a_point_of_its_own_when_the_formula_can(ready):
+    """Including one backfilled behind everything else."""
+    store, project, root = ready
+    a_filing(store, "A23", "2023-11-01")
+    a_filing(store, "A26", "2026-08-01")
+    runner.run(store, project, root, pending=True)
+
+    days = sorted(str(d)[:10] for d in store.read("metrics.margin")["date"])
+    assert days == ["2023-11-01", "2024-11-01", "2025-11-01", "2026-08-01"]
