@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### The starter metric keeps the years a filing restates
+
+**The contract could hold every vintage and the shipped formula still wrote one row per date.**
+`net_margin` dropped the restatement twice before the key ever saw it: `row_number() … rn = 1` kept
+only the newest year each filing reported, and the ASOF join then picked one filing per date.
+
+**A 10-K reports the year before it as a comparative**, and that is where a restatement lives. The
+formula now keeps every full year a filing reports, decides *which year applies on a day* only from
+what was public by then, and emits a row for **every** filing that reported that year — so a fiscal
+year normally appears twice, once from its own 10-K and once from the next one.
+
+On a project holding two Apple 10-Ks and two 10-Qs between them, `metrics.net_margin` goes from 4
+rows to 7: every date before the 2026 10-K now carries both what was said at the time and what the
+2026 filing says about it, each with its own `document` and `known`. The two agree here — Apple did
+not restate that figure — and **both rows exist anyway**, because nothing can know in advance which
+restatement changes a number.
+
+A project holding one 10-K is unchanged: one row per date, one filing behind it.
+
 ### A metric row names the filing it came from
 
 **A metric value was keyed by `(subject, date)`, so the second filing to speak about a day replaced
