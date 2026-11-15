@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### The Metrics page draws a company's history, one line per filing
+
+**A metric is a series and the page could not show one.** It could define a formula and trace a
+single value; there was no sense of a history on it at all.
+
+`GET /api/metrics/{id}/timeline?filer=` returns every vintage and picks none — which is the point,
+because this is the page that exists to show that two filings said different things. Beside the
+points it returns **which dates each filing covers**, read off the rows naming it, and **which dates
+they disagree about**. Covering is a list of dates and not a span: nothing is inferred about the
+gaps, because two filings may cover one date and neither supersedes the other.
+
+The chart is inline SVG — the page is plain JS with nothing to compile and that does not change for
+a chart. One line per filing, so a restatement is two lines crossing a date, with that date marked;
+under it, a row per filing with the dates it covers and the disagreements picked out. The company
+is in the route, so a reload and a shared link land on the same chart.
+
+`trace_value` and the version-pinned read are still the old shape; that is the rest of T-02.
+
 ### `date` is the year a number is about, and `known` is the filing date
 
 **Two columns were both holding filing dates.** `known` was right — the day the filing became

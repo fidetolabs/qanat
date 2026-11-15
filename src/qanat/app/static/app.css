@@ -74,6 +74,22 @@ button.danger { background: var(--card); color: var(--bad); border-color: var(--
 button:disabled { opacity: .45; cursor: not-allowed; }
 /* A control inside a table cell, beside the mark it would change. */
 button.tiny { font: 11px var(--mono); padding: 1px 6px; border-radius: 4px; margin-left: 4px; }
+/* **The metric timeline.** One line per filing, so a restatement is two lines
+   crossing a date. Four colours and then it wraps: a company with more than
+   four filings speaking about one metric is readable by its tooltips, and more
+   hues would be less legible rather than more. */
+.timeline { width: 100%; height: auto; display: block; margin-top: 10px; }
+.timeline .grid { stroke: var(--line); stroke-width: 1; }
+.timeline .tick { fill: var(--muted); font: 10px var(--mono); }
+.timeline .split { stroke: var(--bad); stroke-width: 1; stroke-dasharray: 3 3; }
+.timeline .series path { stroke-width: 2; }
+.timeline .series circle { stroke: var(--card); stroke-width: 1.5; }
+.timeline .s0 path, .timeline .s0 circle { stroke: var(--accent); fill: var(--accent); }
+.timeline .s1 path, .timeline .s1 circle { stroke: var(--bad); fill: var(--bad); }
+.timeline .s2 path, .timeline .s2 circle { stroke: var(--muted); fill: var(--muted); }
+.timeline .s3 path, .timeline .s3 circle { stroke: var(--fg); fill: var(--fg); }
+.timeline .series path { fill: none; }
+
 /* What a pass did, under the button that ran it. */
 .ran { font: 12px var(--mono); }
 

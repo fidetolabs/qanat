@@ -690,3 +690,58 @@ def test_a_removal_does_not_touch_the_project_files(app, tmp_path):
     app.delete(f"/api/filings/{acc}")
 
     assert (jobs.read_bytes() if jobs.is_file() else None) == before
+
+
+# ---------------------------------------------- the metric timeline (T-03, T-04)
+def test_the_timeline_route_needs_a_company(app):
+    r = app.get("/api/metrics/pe/timeline")
+    assert r.status_code == 400 and "filer" in r.json()["detail"]
+
+
+def test_the_timeline_route_returns_every_vintage(app):
+    r = app.get(f"/api/metrics/pe/timeline?filer={CIK}")
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert {p["document"] for p in out["points"]} == {"A24", "A25"}
+    assert {f["document"] for f in out["filings"]} == {"A24", "A25"}
+    assert out["disagree"] == [], "these filings do not disagree"
+
+
+def test_the_chart_is_inline_svg_with_no_library():
+    """The page is plain JS with nothing to compile and that does not change
+    for a chart."""
+    js = APP_JS.read_text()
+    assert "function timelineSvg(out)" in js
+    assert '<svg class="timeline"' in js
+    shell = (Path(__file__).resolve().parents[1] / "src" / "qanat" / "app"
+             / "static" / "index.html").read_text()
+    assert shell.count("<script") == 1, "a library was added to the page"
+
+
+def test_the_page_does_not_work_out_which_dates_disagree():
+    """That is the server's answer. A page computing it is logic above the
+    service layer, and it is the one thing this chart is for."""
+    js = APP_JS.read_text()
+    chart = js[js.index("function timelineSvg"):js.index("async function metrics")]
+    assert "out.disagree" in chart
+    assert "new Set(out.disagree)" in js, "the covers table reads it too"
+
+
+def test_the_chart_does_not_shadow_the_html_escaper():
+    """`h` is the escaper. Destructuring the plot height as `h` made every
+    escape in the chart a type error, and the page rendered as one message."""
+    js = APP_JS.read_text()
+    chart = js[js.index("function timelineSvg"):js.index("async function metrics")]
+    assert "const { w, l, r, t: top, b } = PLOT" in chart
+    assert "h }" not in chart and "{ w, h," not in chart
+
+
+def test_the_company_is_in_the_route_so_a_link_lands_on_the_same_chart():
+    js = APP_JS.read_text()
+    assert 'q.get("filer")' in js
+    assert "#/metrics/${encodeURIComponent(one.id)}${f ? `?filer=" in js
+
+
+def test_the_formula_box_asks_for_all_five_columns():
+    js = APP_JS.read_text()
+    assert "SELECT subject, date, value, document, known FROM" in js

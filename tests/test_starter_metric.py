@@ -56,11 +56,24 @@ def facts() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+#: The filings the facts were parsed out of. A real project always holds these;
+#: the timeline reads them to put a form and a filing day against each document.
+DOCUMENTS = pd.DataFrame({
+    "id": ["A25", "A26", "Q26"],
+    "entity": [CIK] * 3,
+    "doc_type": ["10-K", "10-K", "10-Q"],
+    "published_at": pd.to_datetime(["2025-10-31", "2026-11-03", "2026-05-01"]),
+    "period_end": pd.to_datetime(["2025-09-27", "2026-09-26", "2026-03-31"]),
+    "source_keys": ['{"ticker": "AAPL", "cik": "0000320193"}'] * 3,
+})
+
+
 @pytest.fixture
 def filled(tmp_path: Path):
     write_project(tmp_path, "starter")
     project, root = load(tmp_path)
     store = Store(project.store_url(root))
+    store.write("raw.documents", DOCUMENTS.copy(), mode="replace")
     store.write("normalized.facts", facts(), mode="replace")
     assert run_definition(store, project, root, "net_margin").ok
     try:
@@ -133,6 +146,7 @@ def test_a_corpus_of_one_filing_keeps_every_year_that_filing_reports(filled, tmp
     project, root = load(tmp_path / "solo")
     solo = Store(project.store_url(root))
     try:
+        solo.write("raw.documents", DOCUMENTS.copy(), mode="replace")
         only = facts()
         solo.write("normalized.facts", only[only["document"] == "A25"], mode="replace")
         assert run_definition(solo, project, root, "net_margin").ok
@@ -201,3 +215,70 @@ def test_the_newest_year_wins_and_the_latest_filing_breaks_the_tie(filled):
     assert len(rows_) == 2, "the tie this test is about does not exist"
     assert screened(store, project, "2026-11-02") == [0.25], \
         "the restatement was not public on this day"
+
+
+# ---- the timeline read (T-03) -------------------------------------------------
+def line(store, project):
+    from qanat.catalog import timeline
+    return timeline(store, project, "net_margin", CIK)
+
+
+def test_the_timeline_returns_every_vintage_and_picks_none(filled):
+    """This is the page that exists to show two filings disagreeing, so it must
+    not quietly choose one."""
+    store, project, _r = filled
+    out = line(store, project)
+
+    assert len(out["points"]) == 4
+    at_2025 = [p for p in out["points"] if p["date"] == "2025-09-27"]
+    assert {round(p["value"], 4) for p in at_2025} == {0.25, 0.275}
+
+
+def test_which_dates_a_filing_covers_is_read_off_the_rows_naming_it(filled):
+    store, project, _r = filled
+    covers = {f["document"]: f["covers"] for f in line(store, project)["filings"]}
+
+    assert covers["A25"] == ["2024-09-28", "2025-09-27"]
+    assert covers["A26"] == ["2025-09-27", "2026-09-26"]
+    assert "Q26" not in covers, "a filing that wrote no row covers nothing"
+
+
+def test_a_date_two_filings_disagree_about_is_named(filled):
+    """The one thing the chart is for, computed here and not in the page."""
+    store, project, _r = filled
+    out = line(store, project)
+
+    assert out["disagree"] == ["2025-09-27"]
+    assert "2024-09-28" not in out["disagree"], "only A25 reports FY2024 here"
+
+
+def test_agreeing_filings_still_leave_two_points_and_no_disagreement(filled):
+    """Most restatements change nothing. Both rows exist; only the difference
+    is marked."""
+    store, project, root = filled
+    import pandas as pd
+
+    from qanat.runner import run_definition
+
+    # A third filing repeats FY2026 with the same numbers.
+    more = facts()
+    repeat = more[more["document"] == "A26"].copy()
+    repeat = repeat[repeat["period_end"] == pd.Timestamp("2026-09-26")]
+    repeat["document"] = "A27"
+    repeat["as_of"] = pd.Timestamp("2027-11-02")
+    repeat["fact_id"] = repeat["fact_id"] + "-again"
+    store.write("normalized.facts", repeat, mode="append",
+                key=["document", "concept", "period_end"])
+    assert run_definition(store, project, root, "net_margin").ok
+
+    out = line(store, project)
+    fy26 = [p for p in out["points"] if p["date"] == "2026-09-26"]
+    assert {p["document"] for p in fy26} == {"A26", "A27"}
+    assert "2026-09-26" not in out["disagree"], "they agree, so nothing is marked"
+
+
+def test_an_unknown_metric_names_what_there_is(filled):
+    from qanat.catalog import CatalogError, timeline
+    store, project, _r = filled
+    with pytest.raises(CatalogError, match="net_margin"):
+        timeline(store, project, "nosuch", CIK)

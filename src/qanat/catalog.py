@@ -450,6 +450,100 @@ def pending(store: Store, project: Project,
     return out
 
 
+def timeline(store: Store, project: Project, mid: str,
+             filer: str) -> dict[str, Any]:
+    """One company's whole series for one metric, every filing's opinion of it.
+
+    **The read the chart is drawn from, and the answer to *which dates does this
+    filing cover*.** A metric row carries the filing it came from, so covering is
+    read rather than inferred: a filing covers the dates of the rows that name
+    it, and nothing is assumed about the gaps between them. Two filings may
+    cover one date and disagree, and neither supersedes the other -- which date
+    a reader is given depends on when they are reading from, and that is
+    `metric_values`' job, not this one's.
+
+    **Every vintage, unfiltered.** This is the page that exists to show that two
+    filings said different things, so it must not quietly pick one.
+    """
+    from qanat.reading import resolve_filer
+
+    if mid not in project.metric_ids():
+        raise CatalogError(f"no metric called '{mid}'. This project has: "
+                           f"{', '.join(project.metric_ids()) or '(none defined)'}")
+    ref = project.metric_ref(mid)
+    who = resolve_filer(store, project, filer)
+    ids = [str(x) for x in (who.get("cik"), who.get("ticker")) if x]
+    out: dict[str, Any] = {"metric": mid, "filer": who, "points": [],
+                           "filings": [], "disagree": []}
+    if not ref or store.table_info(ref) is None or not ids:
+        return out
+
+    has_doc = "document" in {c for c, _ in (store.table_info(ref).columns or [])}
+    marks = ", ".join("?" for _ in ids)
+    got = store.query(
+        f"SELECT CAST(date AS VARCHAR) AS d, value, "
+        f"{'CAST(document AS VARCHAR)' if has_doc else 'NULL'} AS doc, "
+        f"{'CAST(known AS VARCHAR)' if 'known' in {c for c, _ in store.table_info(ref).columns} else 'NULL'} AS k "
+        f"FROM {store.readable(ref)} "
+        f"WHERE CAST(subject AS VARCHAR) IN ({marks}) ORDER BY 1, 4", ids)
+
+    points = [{"date": str(r.d)[:10],
+               "value": None if r.value is None else float(r.value),
+               "document": None if r.doc is None else str(r.doc),
+               "known": None if r.k is None else str(r.k)[:10]}
+              for r in got.itertuples()]
+    out["points"] = points
+
+    # **Which dates each filing covers**, read off the rows that name it. A date
+    # between two of them is not covered: a span would be the same guess in a
+    # new shape, and nothing here supersedes anything.
+    covers: dict[str, list[str]] = {}
+    for p in points:
+        if p["document"]:
+            covers.setdefault(p["document"], []).append(p["date"])
+
+    known_docs = _filing_rows(store, project, sorted(covers))
+    out["filings"] = [
+        {"document": doc, **known_docs.get(doc, {"form": None, "filed": None}),
+         "covers": sorted(set(dates))}
+        for doc, dates in sorted(covers.items(),
+                                 key=lambda kv: known_docs.get(kv[0], {}).get("filed") or "")
+    ]
+
+    # **Where two filings gave different numbers for one date.** Computed here
+    # and not in the page: a page working it out itself is logic above the
+    # service layer, and this is the one thing the chart is for.
+    by_date: dict[str, set[float]] = {}
+    for p in points:
+        if p["value"] is not None:
+            by_date.setdefault(p["date"], set()).add(round(p["value"], 10))
+    out["disagree"] = sorted(d for d, vs in by_date.items() if len(vs) > 1)
+    return out
+
+
+def _filing_rows(store: Store, project: Project,
+                 documents: list[str]) -> dict[str, dict[str, Any]]:
+    """Form and filing day for each document named, from the corpus."""
+    if not documents:
+        return {}
+    try:
+        docs = _corpus_ref(project, "documents")
+    except CatalogError:
+        return {}
+    if not store.exists(docs):
+        return {}
+    form = ("CAST(doc_type AS VARCHAR)" if _column(store, docs, "doc_type")
+            else "CAST(NULL AS VARCHAR)")
+    marks = ", ".join("?" for _ in documents)
+    got = store.query(
+        f"SELECT CAST(id AS VARCHAR) AS id, {form} AS form, "
+        f"CAST(published_at AS VARCHAR) AS filed FROM {store.readable(docs)} "
+        f"WHERE CAST(id AS VARCHAR) IN ({marks})", documents)
+    return {str(r.id): {"form": None if not r.form else str(r.form),
+                        "filed": None if not r.filed else str(r.filed)[:10]}
+            for r in got.itertuples()}
+
+
 def executions(store: Store, limit: int = 30) -> dict[str, Any]:
     """The most recent executions, newest first."""
     return {"executions": store.recent_executions(int(limit))}
