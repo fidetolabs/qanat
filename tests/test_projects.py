@@ -116,8 +116,11 @@ def test_the_order_is_last_updated_and_opening_or_closing_never_moves_it(tmp_pat
         call(c, sid, "select_project", name="b")
         call(c, sid, "close_project")
         assert order() == ["c", "b", "a"]
-        # a change does move it: a contact saved on `a`
-        c.app.state.qanat_workspace.set_user_agent("a", "A a@example.com")
+        # a change does move it: a contact saved on `a`, through the tool
+        call(c, sid, "select_project", name="a")
+        err, out = call(c, sid, "set_sec_contact", contact="A a@example.com")
+        assert not err, out
+        call(c, sid, "close_project")
         assert order()[0] == "a"
     finally:
         close(c)
@@ -364,29 +367,204 @@ def test_a_contact_without_an_email_is_refused(tmp_path: Path):
         save_user_agent(home / "a", "just a name")
 
 
-def test_setting_a_contact_never_touches_the_project_files(tmp_path: Path):
-    """**Nothing on the MCP surface calls this.** The settings panel was the only
-    caller of `set_user_agent`; `list_projects` reports a contact and no tool
-    writes one, so until there is a tool the ways in are `SEC_USER_AGENT` or a
-    line written by hand. The behaviour is held here rather than dropped with
-    the page that reached it."""
+def test_the_projects_own_contact_wins_and_the_shell_is_the_fallback(tmp_path: Path, monkeypatch):
+    """**A4, said once so the next reader does not have to work it out.**
+
+    Three places can name a contact and this is the order, unchanged by the tool:
+
+      1. the definition's own literal `options.user_agent` in `jobs.yaml`
+      2. the project's `.qanat/settings.yaml`, which `set_sec_contact` writes
+      3. `SEC_USER_AGENT` in the shell
+
+    **The project wins over the environment, including through `${SEC_USER_AGENT}`**
+    -- the scaffold writes that spelling into `jobs.yaml`, and `project_env`
+    answers it before the shell does, because the point of a per-project contact
+    is that two projects can send two. The shell is the fallback for a project
+    with none, which is what a freshly scaffolded project is.
+    """
+    from qanat.connectors.sec import user_agent
+    from qanat.models import IngestionJobDefinition
+
     home = tmp_path / "home"
     ws = Workspace(home)
-    ws.create("a")
-    before = {p: (home / "a" / p).read_bytes() for p in ("qanat.yaml", "jobs.yaml")}
+    ws.create("mine")
+    ws.create("bare")
+    monkeypatch.setenv("SEC_USER_AGENT", "Shell shell@example.com")
+    save_user_agent(home / "mine", "Fideto dev@fidetolabs.com")
 
-    out = ws.set_user_agent("a", "Jane jane@example.com")
-    assert out["user_agent"] == "Jane jane@example.com"
-    assert ws.user_agent("a")["user_agent"] == "Jane jane@example.com"
+    scaffolded = IngestionJobDefinition(id="filings", to=["raw.documents"], connector="sec",
+                                        options={"user_agent": "${SEC_USER_AGENT}"})
+    assert user_agent(scaffolded, home / "mine") == "Fideto dev@fidetolabs.com", \
+        "the project's own contact wins over the shell's"
+    assert user_agent(scaffolded, home / "bare") == "Shell shell@example.com", \
+        "and the shell is what a project with none falls back to"
 
-    after = {p: (home / "a" / p).read_bytes() for p in ("qanat.yaml", "jobs.yaml")}
-    assert before == after
-    assert (home / "a" / ".qanat" / ".gitignore").read_text() == "*\n"
+    no_option = IngestionJobDefinition(id="filings", to=["raw.documents"], connector="sec",
+                                       options={})
+    assert user_agent(no_option, home / "mine") == "Fideto dev@fidetolabs.com"
+    assert user_agent(no_option, home / "bare") == "Shell shell@example.com"
+
+    literal = IngestionJobDefinition(id="filings", to=["raw.documents"], connector="sec",
+                                     options={"user_agent": "Lit lit@example.com"})
+    assert user_agent(literal, home / "mine") == "Lit lit@example.com", \
+        "a literal in the definition is above both"
+
+
+def test_a_contact_that_cannot_work_is_refused_when_it_is_set(tmp_path: Path):
+    """**The refusal costs one call; the request costs the address.** EDGAR
+    answers a placeholder the same way it answers nobody, and it is the IP that
+    pays. Each refusal shows what a usable contact looks like, because an agent
+    that is only told 'no' sends the next guess."""
+    home = tmp_path / "home"
+    Workspace(home).create("a")
+    root = home / "a"
+    for bad, says in (("", "no contact there to set"),
+                      ("Fideto", "carries no email address"),
+                      ("your name you@example.com", "is a placeholder")):
+        with pytest.raises(ProjectsError, match=says) as raised:
+            save_user_agent(root, bad)
+        assert "jane@example.com" in str(raised.value), f"{bad!r}: no usable contact shown"
+    assert not (root / ".qanat" / "settings.yaml").exists(), "a refused contact wrote nothing"
+
+
+def test_a_tool_sets_the_contact_and_writes_only_its_own_small_file(tmp_path: Path):
+    """**What the old test's name was actually holding.**
+
+    `test_setting_a_contact_never_touches_the_project_files` passed because
+    nothing called the function at all, and read as *nothing on disk is touched*
+    it is wrong the moment a tool exists -- a contact has to land where a hand
+    edit would go, or the author cannot correct it. What it was holding is the
+    sentence in `save_user_agent`: the **tool-owned** files are not rewritten,
+    because a save through them re-dumps every one and has dropped a field
+    before, and the store is not opened at all -- a contact is configuration,
+    not a fact. That is kept here, said about the tool that now does it. The
+    caller assertion is turned round: there is exactly one caller, and naming it
+    is what keeps this test honest -- `save_user_agent(` does not contain
+    `set_user_agent(`, so the old assertion would have gone on passing while the
+    note above it had become false.
+    """
+    from qanat import mcp
+
+    home = tmp_path / "home"
+    Workspace(home).create("a")
+    root = home / "a"
+    before = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+    session = mcp.Session(str(root))
+    try:
+        out = mcp._dispatch(
+            session, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                      "params": {"name": "set_sec_contact",
+                                 "arguments": {"contact": "Fideto dev@fidetolabs.com"}}},
+            mcp.tools_for("full"))
+        said = json.loads(out["result"]["content"][0]["text"])
+    finally:
+        session.close()
+
+    settings_file = root / ".qanat" / "settings.yaml"
+    assert said["sec_contact"] == "Fideto dev@fidetolabs.com"
+    # It reports the path it wrote, and that path is plain text somebody can read.
+    assert said["wrote"] == str(settings_file)
+    assert settings_file.read_text() == "user_agent: Fideto dev@fidetolabs.com\n"
+
+    after = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    assert set(after) - set(before) == {Path(".qanat") / "settings.yaml"}, \
+        "the contact lands in one small file and opens no store"
+    moved = {p for p in before if before[p] != after[p]}
+    assert moved == {Path(".qanat") / "state.yaml"}, "only the stamp moved"
+    assert before[Path("qanat.yaml")] == after[Path("qanat.yaml")]
+    assert before[Path("jobs.yaml")] == after[Path("jobs.yaml")]
 
     src = (Path(__file__).parent.parent / "src" / "qanat").rglob("*.py")
-    callers = [p.name for p in src
-               if p.name != "projects.py" and "set_user_agent(" in p.read_text()]
-    assert callers == [], f"{callers} calls it now -- give it a test there and drop this note."
+    callers = sorted(p.name for p in src
+                     if p.name != "projects.py" and "save_user_agent(" in p.read_text())
+    assert callers == ["mcp.py"], f"{callers} write a contact now -- one tool does"
+
+
+def test_setting_a_contact_is_a_write_and_a_reader_cannot_make_it(tmp_path: Path):
+    """**Who Qanat claims to be is not a reader's to change.** A server handed
+    out at `data` or `research` reads this corpus; it does not get to put a
+    different name on the requests the next pass sends."""
+    from qanat import mcp
+
+    entry = next(t for t in mcp.TOOLS if t["name"] == "set_sec_contact")
+    assert entry["scope"] == "full" and entry["writes"]
+    assert not entry["home"], "over stdio there is no home folder and one project"
+    for low in ("data", "research"):
+        assert "set_sec_contact" not in {t["name"] for t in mcp.tools_for(low)}
+    assert "set_sec_contact" in {t["name"] for t in mcp.tools_for("full")}
+
+    home = tmp_path / "home"
+    Workspace(home).create("a")
+    root = home / "a"
+    session = mcp.Session(str(root))
+    try:
+        out = mcp._dispatch(
+            session, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                      "params": {"name": "set_sec_contact",
+                                 "arguments": {"contact": "Fideto dev@fidetolabs.com"}}},
+            mcp.tools_for("research"))
+    finally:
+        session.close()
+    told = out["result"]["content"][0]["text"]
+    assert out["result"]["isError"] and "'full'" in told
+    assert not (root / ".qanat" / "settings.yaml").exists(), "and it wrote nothing"
+
+
+def test_a_project_with_no_contact_says_so_before_the_request_fails(tmp_path: Path, monkeypatch):
+    """**A5: the absence is met at a tool an agent already calls.**
+
+    `check_project` is the call before a run, and a project that cannot reach
+    EDGAR says so there -- naming `set_sec_contact`, because an environment
+    variable and a file path are advice an agent cannot take. The shell's
+    contact is a contact, so a project falling back to it is not warned about.
+    """
+    from qanat import mcp
+    from qanat.projects import missing_contact
+
+    home = tmp_path / "home"
+    Workspace(home).create("a")
+    root = home / "a"
+
+    monkeypatch.delenv("SEC_USER_AGENT", raising=False)
+    said = missing_contact(root)
+    assert said and "set_sec_contact" in said and "no SEC contact" in said
+
+    session = mcp.Session(str(root))
+    try:
+        out = mcp._dispatch(
+            session, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                      "params": {"name": "check_project", "arguments": {}}},
+            mcp.tools_for("full"))
+        warned = json.loads(out["result"]["content"][0]["text"])["warnings"]
+        assert any("set_sec_contact" in w for w in warned)
+
+        save_user_agent(root, "Fideto dev@fidetolabs.com")
+        assert missing_contact(root) is None
+        out = mcp._dispatch(
+            session, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                      "params": {"name": "check_project", "arguments": {}}},
+            mcp.tools_for("full"))
+        warned = json.loads(out["result"]["content"][0]["text"])["warnings"]
+        assert not any("set_sec_contact" in w for w in warned)
+    finally:
+        session.close()
+
+
+def test_the_refusal_an_agent_meets_names_the_tool_that_fixes_it(tmp_path: Path, monkeypatch):
+    """It named the environment variable and a file path, which is advice an
+    agent cannot take: it cannot export a variable into its own parent."""
+    from qanat.connectors.sec import user_agent
+    from qanat.models import IngestionJobDefinition
+
+    monkeypatch.delenv("SEC_USER_AGENT", raising=False)
+    home = tmp_path / "home"
+    Workspace(home).create("a")
+    job = IngestionJobDefinition(id="filings", to=["raw.documents"], connector="sec",
+                                 options={"companies": ["AAPL"]})
+    with pytest.raises(ValueError, match="set_sec_contact") as raised:
+        user_agent(job, home / "a")
+    assert "settings page" not in str(raised.value), "the page that said this is deleted"
 
 
 # ---- the command line -----------------------------------------------------------------

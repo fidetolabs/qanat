@@ -14,7 +14,7 @@ project you are standing in.
 | 2 · land | one small row per filing, the body gzipped beside it | 40 | `raw.documents` |
 | 3 · normalize | three transforms read the same body three ways | 44,048 | `normalized.*` |
 | 4 · metric | SQL over the facts, with the date substituted in | 0 | `qanat.yaml` |
-| 5 · serve | 33 tools over MCP, in four nested scopes | 0 | `mcp.py` |
+| 5 · serve | 48 tools over MCP, in four nested scopes | 0 | `mcp.py` |
 
 **Stations 4 and 5 write nothing, and the zeroes are the design.** A metric is a query and a screen
 is a call that returns a list, so neither owns a table. The pipeline stops at clean dated facts.
@@ -234,8 +234,8 @@ argument, because it meant both lists at once.
 | --- | --- | --- |
 | `data` | 21 | reads the tables as they stood on a past date, lists the companies and reads one, reads the filings, reads a metric's whole history with `read_metric_timeline` and checks one value with `trace_metric_value`, says what is left to do, picks the project |
 | `research` | 28 | `list_definitions`, `read_script`, `screen_companies`, `check_coverage`, `find_filings`, `list_subscriptions`, `list_filters` |
-| **`full`** *(default)* | 39 | `check_project`, `preview_changes`, `run_project`, `list_executions`, `ingest_filings`, `preview_filing_removal`, `remove_filing`, `subscribe_filings`, `unsubscribe_filings`, `define_universe`, `create_project` |
-| `authoring` | 47 | `define_metric`, `remove_metric`, `define_transform`, `remove_transform`, `define_ingestion`, `save_filter`, `remove_filter`, `delete_project` |
+| **`full`** *(default)* | 40 | `check_project`, `preview_changes`, `run_project`, `list_executions`, `set_sec_contact`, `ingest_filings`, `preview_filing_removal`, `remove_filing`, `subscribe_filings`, `unsubscribe_filings`, `define_universe`, `create_project` |
+| `authoring` | 48 | `define_metric`, `remove_metric`, `define_transform`, `remove_transform`, `define_ingestion`, `save_filter`, `remove_filter`, `delete_project` |
 
 **The nesting is the information.** A server started at `research` offers the `data` tools too, and
 nothing in a request can widen the scope the flag set at startup. The list is short because every

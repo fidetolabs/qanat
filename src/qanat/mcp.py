@@ -379,15 +379,21 @@ def _read_step(s: Session, args: dict) -> Any:
 
 
 # ---- validate and plan -------------------------------------------------------
-@tool("check_project", "Hold the project against the stage contract. Errors block a run.",
+@tool("check_project",
+      "Hold the project against the stage contract. Errors block a run, and a project with no "
+      "SEC contact is warned about here rather than when EDGAR refuses it.",
       {"properties": {}},
       scope="full")
 def _check(s: Session, args: dict) -> Any:
     from qanat.project import validate
+    from qanat.projects import missing_contact
 
     s.reload()
     rep = validate(s.project, s.root)
-    return {"ok": rep.ok, "errors": rep.errors, "warnings": rep.warnings}
+    # The absence an agent would otherwise meet as a refused request. This is the
+    # call before a run, which is where a project that cannot reach EDGAR says so.
+    warnings = [*rep.warnings] + ([said] if (said := missing_contact(s.root)) else [])
+    return {"ok": rep.ok, "errors": rep.errors, "warnings": warnings}
 
 
 @tool("preview_changes",
@@ -1038,6 +1044,37 @@ def _stale_tables(s: Session, args: dict) -> Any:
 
 
 # ---- filings -----------------------------------------------------------------
+@tool("set_sec_contact",
+      "Set who this project tells the SEC it is: a name and an email address, which EDGAR "
+      "requires on every request and refuses a request without. Nothing reaches EDGAR until "
+      "one is set, so this is the call that makes find_filings and ingest_filings work in a "
+      "project that has none. It is written in plain text into the project's own "
+      "`.qanat/settings.yaml` and the path it wrote comes back, so the user can read it and "
+      "correct it by hand. An empty contact, a name with no address and an obvious "
+      "placeholder are refused here rather than sent -- a refusal now costs one call, and a "
+      "placeholder sent costs the address a block. A project's own contact is what it sends; "
+      "`SEC_USER_AGENT` in the environment is the fallback for a project with none.",
+      {"properties": {
+          "contact": {"type": "string",
+                      "description": "a name and an email address, e.g. "
+                                     "'Jane Doe jane@example.com'"},
+      }, "required": ["contact"]},
+      writes=True,
+      scope="full")
+def _set_sec_contact(s: Session, args: dict) -> Any:
+    from qanat.projects import ProjectsError, save_user_agent, stamp
+
+    # Not `_need`: an empty contact is refused by the sentence that shows a usable
+    # one, rather than by the generic 'call tools/list' for a missing argument.
+    try:
+        out = save_user_agent(s.root, args.get("contact") or "")
+    except ProjectsError as exc:
+        raise ToolError(str(exc)) from exc
+    stamp(s.root)
+    return {"sec_contact": out["user_agent"], "wrote": out["wrote"],
+            "next": "find_filings and ingest_filings now reach EDGAR as this contact"}
+
+
 @tool("find_filings",
       "What EDGAR holds for these companies, and whether facts can be derived from each "
       "one. Company, form and period in; accession, form, both dates, whether this project "

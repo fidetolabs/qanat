@@ -20,7 +20,8 @@ is small and indexed; the body is 2-5 MB of HTML and belongs in a file.
 
 **The SEC wants a real contact in the User-Agent.** Not a courtesy -- requests
 without one are refused, and a shared default would put every Qanat user behind
-one identity. Set `user_agent`, or `SEC_USER_AGENT` in the environment.
+one identity. Call `set_sec_contact`, which writes the project's own settings;
+`user_agent` in the options and `SEC_USER_AGENT` in the environment still answer.
 
 **Finding the document, and why the obvious rule is wrong.** The submissions API
 carries `primaryDocument` per filing, which is the answer. The tempting shortcut
@@ -95,8 +96,15 @@ class Throttle:
 
 
 def user_agent(job: IngestionJobDefinition, root: Path | None = None) -> str:
-    """The contact this definition sends: its own literal, then the project's
-    setting (`.qanat/settings.yaml`), then the shell's `SEC_USER_AGENT`."""
+    """The contact this definition sends, and this order has not moved.
+
+    **The definition's own literal, then the project's setting, then the shell.**
+    A project's `.qanat/settings.yaml` -- what `set_sec_contact` writes -- wins
+    over `SEC_USER_AGENT` in the environment, including where the option is
+    written as `${SEC_USER_AGENT}`, because the point of a per-project contact is
+    that two projects can send two. The shell is the fallback for a project that
+    has none, which is what a scaffolded project is.
+    """
     from qanat.projects import project_env
 
     missing: set[str] = set()
@@ -106,14 +114,20 @@ def user_agent(job: IngestionJobDefinition, root: Path | None = None) -> str:
     if missing:
         raise ValueError(
             f"ingestion job '{job.id}': user_agent names {', '.join(sorted(missing))}, "
-            "which is not set. Set it on the settings page for this project, or export it."
+            "which is not set, so this job carries no contact and the SEC refuses a "
+            "request without one. Call set_sec_contact with a name and an email address, "
+            "like 'Jane Doe jane@example.com' -- it writes the project's own "
+            ".qanat/settings.yaml, which this option reads before the environment. Or "
+            "export the variable."
         )
     if not ua:
         raise ValueError(
             f"ingestion job '{job.id}': the SEC refuses requests with no contact in the "
-            "User-Agent. Set options.user_agent to something like "
-            "'acme research ops@acme.com', set it on the settings page for this project, "
-            "or export SEC_USER_AGENT."
+            "User-Agent, so this is refused before the request rather than after. Call "
+            "set_sec_contact with a name and an email address, like "
+            "'Jane Doe jane@example.com' -- it writes the project's own "
+            ".qanat/settings.yaml. A project without one falls back to SEC_USER_AGENT in "
+            "the environment, and options.user_agent in jobs.yaml overrides both."
         )
     if "@" not in ua:
         raise ValueError(

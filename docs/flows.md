@@ -33,6 +33,7 @@ no way to do the thing at all, where door ② would still have a screen around i
 
 | The caller wants to | Tool | Scope | Writes, invisibly |
 | --- | --- | --- | --- |
+| tell the SEC who is asking, because it answers nobody anonymous | `set_sec_contact` | full | the project's own `.qanat/settings.yaml`, in plain text, and the path comes back. No table and no definition: a contact is configuration |
 | see what EDGAR holds, and whether anything can be parsed out of it | `find_filings` | research | nothing — it fetches no document |
 | take some of it | `ingest_filings` | full | an `ingestion_job` with no schedule, and one `job_execution` |
 | see what taking one back out would cost | `preview_filing_removal` | full | nothing — it counts the rows a removal would take and removes none of them |
@@ -102,7 +103,7 @@ screening filings needs to change it.
 | compute a table from other tables | `define_transform` | authoring | a `transform_job_definition`, and a `job_schedule` if a cron was given |
 | drop one | `remove_transform` | authoring | the definition, and the cadences over it |
 | name a basket of symbols once | `define_universe` | full | a csv under `./universes/`, which a connector's `from_universe` reads |
-| hold the project against the contract | `check_project` | full | — |
+| hold the project against the contract | `check_project` | full | — reads nothing but the files, and says so when the project has no SEC contact: the absence is met here rather than at the first request |
 | see what would change if the files were applied, and act on it | `preview_changes` | full | drops orphan tables and applies retention, behind a flag, after listing both |
 | run the graph, or one definition | `run_project` | full | opens a job and an execution per definition |
 
