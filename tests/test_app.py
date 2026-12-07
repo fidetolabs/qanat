@@ -707,6 +707,60 @@ def test_the_timeline_route_returns_every_vintage(app):
     assert out["disagree"] == [], "these filings do not disagree"
 
 
+def test_the_timeline_reads_no_whole_table(app, monkeypatch):
+    """One company's rows, and the filings those rows name. Nothing wider.
+
+    The same property `test_pending_reads_no_whole_table` holds for `pending`,
+    asked of the read the chart is drawn from: a metric table is bounded by the
+    filer, the corpus is bounded by the documents already found, and the two big
+    normalized tables are not touched at all.
+    """
+    from qanat import catalog
+
+    issued: list[str] = []
+    real = catalog.Store.query
+
+    def spy(self, sql, params=None):
+        issued.append(" ".join(str(sql).split()))
+        return real(self, sql, params)
+
+    monkeypatch.setattr(catalog.Store, "query", spy)
+    s = app.app.state.qanat_session
+    out = catalog.timeline(s.store, s.project, "pe", CIK)
+    assert out["points"], "nothing was read, so nothing is proved"
+
+    assert issued, "the timeline issued no SQL at all"
+    for sql in issued:
+        assert "SELECT *" not in sql, sql
+        assert " WHERE " in sql, f"an unbounded read: {sql}"
+        if "metrics__" in sql:
+            # This filer's rows, not the metric table.
+            assert "WHERE CAST(subject AS VARCHAR) IN (" in sql, sql
+        if "raw__documents" in sql:
+            # Who the filer is, and the form of the filings already named.
+            assert ("WHERE CAST(entity AS VARCHAR) IN (" in sql
+                    or "WHERE CAST(id AS VARCHAR) IN (" in sql), sql
+        assert "normalized__facts" not in sql, f"the corpus is not read here: {sql}"
+        assert "normalized__spans" not in sql, f"the corpus is not read here: {sql}"
+
+
+def test_the_page_does_not_scroll_sideways_on_a_narrow_window():
+    """Measured at 375x812 in a browser: `scrollWidth` was 678 against a 375
+    viewport on every page, because the header is four things in a row and the
+    pages are a 240px column beside the rest, and neither can shrink. The chart
+    itself was innocent -- it is `width: 100%` with a viewBox -- but it lives in
+    the shell, so the Metrics page scrolled sideways with it. 375 and 375 now.
+    """
+    css = (Path(__file__).resolve().parents[1] / "src" / "qanat" / "app"
+           / "static" / "app.css").read_text()
+    narrow = css[css.index("@media (max-width: 760px)"):]
+    assert ".top { flex-wrap: wrap" in narrow
+    assert "nav { flex-wrap: wrap" in narrow
+    assert ".split { grid-template-columns: 1fr; }" in narrow
+    assert ".split > * { min-width: 0; }" in css, "a grid column cannot shrink"
+    assert ".timeline { width: 100%" in css, "the chart must follow its card"
+
+
 def test_the_chart_is_inline_svg_with_no_library():
     """The page is plain JS with nothing to compile and that does not change
     for a chart."""

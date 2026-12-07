@@ -180,3 +180,16 @@ table.projects .c-acts { width: 24%; }
 table.projects td:nth-child(4), table.projects td:nth-child(5) { font-size: 12px; }
 table.projects td.acts { overflow: visible; }
 table.projects td:nth-child(4), table.projects td:nth-child(5) { white-space: nowrap; }
+
+/* **A narrow window.** The header is four things in a row and the pages are a
+   240px column beside the rest, and neither fits on a phone: at full width the
+   shell has a min-content width of 678px, so every page scrolled sideways. The
+   header wraps, the split stacks, and nothing drags the page past the window. */
+.split > * { min-width: 0; }
+@media (max-width: 760px) {
+  .top { flex-wrap: wrap; gap: 8px 14px; padding: 10px 14px; }
+  nav { flex-wrap: wrap; flex-basis: 100%; }
+  main { padding: 16px 14px; }
+  .split { grid-template-columns: 1fr; }
+}
+
