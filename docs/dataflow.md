@@ -232,10 +232,10 @@ argument, because it meant both lists at once.
 
 | Scope | Tools | Adds |
 | --- | --- | --- |
-| `data` | 17 | reads the tables as they stood on a past date, lists the companies and reads one, reads the filings, picks the project |
-| `research` | 24 | `list_definitions`, `read_script`, `screen_companies`, `check_coverage`, `find_filings`, `list_subscriptions`, `list_filters` |
-| **`full`** *(default)* | 33 | `check_project`, `preview_changes`, `run_project`, `list_executions`, `ingest_filings`, `subscribe_filings`, `unsubscribe_filings`, `define_universe`, `create_project` |
-| `authoring` | 41 | `define_metric`, `remove_metric`, `define_transform`, `remove_transform`, `define_ingestion`, `save_filter`, `remove_filter`, `delete_project` |
+| `data` | 21 | reads the tables as they stood on a past date, lists the companies and reads one, reads the filings, reads a metric's whole history and says what is left to do, picks the project |
+| `research` | 28 | `list_definitions`, `read_script`, `screen_companies`, `check_coverage`, `find_filings`, `list_subscriptions`, `list_filters` |
+| **`full`** *(default)* | 39 | `check_project`, `preview_changes`, `run_project`, `list_executions`, `ingest_filings`, `preview_filing_removal`, `remove_filing`, `subscribe_filings`, `unsubscribe_filings`, `define_universe`, `create_project` |
+| `authoring` | 47 | `define_metric`, `remove_metric`, `define_transform`, `remove_transform`, `define_ingestion`, `save_filter`, `remove_filter`, `delete_project` |
 
 **The nesting is the information.** A server started at `research` offers the `data` tools too, and
 nothing in a request can widen the scope the flag set at startup. The list is short because every
@@ -268,7 +268,7 @@ child process. `mcp_http` is MCP's Streamable HTTP transport over the same tools
 with the scope pinned at startup and a token required on a non-loopback bind. **Neither is a public
 JSON data API**, and that was refused rather than deferred.
 
-Seven of the fourteen `data` tools are the reading surface, and the rules on them are about an
+Seven of the twenty-one `data` tools are the reading surface, and the rules on them are about an
 agent's context rather than about security. `list_companies` is the index of who this project holds
 filings for, and `read_company` is the way into one: a ticker or a CIK in, that filer's filings with
 each one's sections, lengths and boundary rules out, **and no document bodies** — the response does

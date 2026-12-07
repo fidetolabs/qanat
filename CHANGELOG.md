@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+### Six capabilities that lived only behind the pages are tools
+
+**`app/api.py` said the quiet part — *"a removal has no tool yet"* — and it was true of five more.**
+The metric timeline, a trace of one value, how far a company's filings have got, what is left to do
+across the project, and a removal with its preview: all six grew behind `/api` because the pages
+needed them and the tool surface did not. An agent could not ask for any of them, so deleting the
+pages would have taken real capability away rather than simplifying anything — including the
+timeline and the trace built this week. They are tools now: `read_metric_timeline`,
+`trace_metric_value`, `list_filing_progress`, `list_pending_work`, `preview_filing_removal` and
+`remove_filing`. Four reads at `data`, the removal pair at `full`, which is the scope that put the
+filing there — taking it back out is not a wider act than putting it in. Each one calls `catalog`
+and `removal` directly and none of them goes near `/api`: two layers that can disagree is what the
+Morae audit spent five High findings on.
+
+**What a page did that a tool does not is draw, and that was the one real trade.** A timeline of two
+filings disagreeing about one fiscal year is a picture, and an agent reads rows. So the timeline
+tool names the disagreement instead: `disagreements` carries each date two filings speak about
+differently, both values, the filing each came from and the day that filing became public, plus
+`says` — the sentence to repeat. On a 10-K and the 10-K/A restating it: *about 2025-09-27, A25
+(known 2025-10-31) says 0.25, and A25A (known 2026-11-20) says 0.275*. Nothing is computed that the
+rows did not already carry; the crossing a chart drew is now read.
+
+**The preview is its own call, not a flag.** A removal is the only irreversible thing on this
+surface and the count is what makes it safe, so asking what a removal would take must not be a way
+of asking for one. `preview_filing_removal` removes nothing — held by a row count across every
+table it touches, before and after — and `remove_filing` says *destructive and irreversible* in its
+own description. Measured over stdio on a project of 16 filings: the preview reported 698 rows
+across five tables and the store was unchanged at 22,787; the removal took exactly those 698.
+
+**The source-column refusal arrives through the tools whole.** A metric table that cannot name its
+filing is refused by the timeline and the trace with the table, the missing columns and the
+transform that rebuilds it named — the same sentence the screen gives, as a tool error with the
+reason on it rather than a traceback or an empty list of points. Twenty tests cover the six, under
+duckdb and under parquet, and each one calls through the dispatcher an stdio client talks to rather
+than importing the service function, because the thing being added is the door.
+
+**The pages and `/api` are still here.** This release adds; the deletion is the next one, and that
+order is the whole point — a deletion that precedes its replacement is a capability loss.
+
 ### A metric table that cannot name its filing is refused, not narrowed
 
 **`check` has refused a transform that does not declare `document` and `known` since the columns

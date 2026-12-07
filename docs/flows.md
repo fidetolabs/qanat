@@ -35,6 +35,8 @@ no way to do the thing at all, where door ② would still have a screen around i
 | --- | --- | --- | --- |
 | see what EDGAR holds, and whether anything can be parsed out of it | `find_filings` | research | nothing — it fetches no document |
 | take some of it | `ingest_filings` | full | an `ingestion_job` with no schedule, and one `job_execution` |
+| see what taking one back out would cost | `preview_filing_removal` | full | nothing — it counts the rows a removal would take and removes none of them |
+| take one back out | `remove_filing` | full | **irreversible.** One `job_execution` of kind `removal`, and the rows it listed. `jobs.yaml` is untouched: a removal is a job, never a definition a clock could fire again |
 | keep taking it | `subscribe_filings` | full | an `ingestion_job_definition` and a `job_schedule` over it |
 | stop | `unsubscribe_filings` | full | removes that schedule, or every schedule over one definition |
 | know whether any of it is actually running | `list_subscriptions` | research | reads schedules, joined to definitions and their last execution |
@@ -51,6 +53,8 @@ no way to do the thing at all, where door ② would still have a screen around i
 | find where a phrase appears | `search_documents` | data |
 | read the tagged numbers in one filing | `read_facts` | data |
 | check a number they read in prose against the tagged one | `check_number` | data |
+| see how far one company's filings have got — facts, sections, which metrics they reached | `list_filing_progress` | data |
+| know what is left to do across the project, before running a pass | `list_pending_work` | data |
 
 ## Asking a question of it
 
@@ -69,6 +73,8 @@ no way to do the thing at all, where door ② would still have a screen around i
 | The caller wants to | Tool | Scope | Touches |
 | --- | --- | --- | --- |
 | know why a number is what it is | `trace_table` | data | reads the execution on the row, up to its job, its definition and that definition's version |
+| see every filing's opinion of one metric, and where two of them disagree | `read_metric_timeline` | data | reads the metric table and the corpus rows naming it. **The dates two filings disagree about are named rather than drawn** — a chart was the old answer, and an agent reads rows |
+| check one value: the filing it came from, and that filing's own numbers | `trace_metric_value` | data | the same bounded read a screen makes, so a trace cannot show a number a screen would not |
 | know whether what they are reading is current | `stale_tables` | data | reads the applied definition versions |
 | see what tables exist and what writes each | `list_tables` | data | reads the definitions |
 | see one table's columns and clock | `describe_table` | data | — |

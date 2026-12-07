@@ -41,10 +41,11 @@ SAME_AS: dict[str, str] = {
     "coverage": "check_coverage",
     "definitions": "list_definitions",
     "schedules": "list_subscriptions",
-    # A removal has no tool yet. It is pinned to the scope of the write it most
-    # resembles -- `ingest_filings` put the filing here, and taking it back out
-    # is not a wider act than putting it in.
-    "removal": "ingest_filings",
+    # The removal pair. `preview_filing_removal` reads and `remove_filing`
+    # writes, and both are pinned to the scope of the write they resemble --
+    # `ingest_filings` put the filing here, and taking it back out is not a
+    # wider act than putting it in, which is the scope those tools carry too.
+    "removal": "remove_filing",
     "projects": "list_projects",
     "select_project": "select_project",
     "close_project": "close_project",

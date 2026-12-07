@@ -272,6 +272,25 @@ def _catalog(fn, *a, **kw):
         raise ToolError(str(exc)) from exc
 
 
+def _asked(fn, *a, **kw):
+    """A read of what is held, whichever layer refuses it.
+
+    A metric read crosses three modules -- the catalog asks, `reading` resolves
+    the filer and `screen` bounds the row -- and each has its own error class.
+    The caller does not care which of them spoke: a table that cannot name its
+    filing is refused in the same sentence through every one of them, and it
+    arrives here as a `ToolError` rather than as a traceback.
+    """
+    from qanat.catalog import CatalogError
+    from qanat.reading import ReadingError
+    from qanat.screen import ScreenError
+
+    try:
+        return fn(*a, **kw)
+    except (CatalogError, ReadingError, ScreenError) as exc:
+        raise ToolError(str(exc)) from exc
+
+
 # ---- discover ----------------------------------------------------------------
 @tool("list_tables", "Every table this project declares, with its stage, producer and row count.",
       {"properties": {}},
@@ -733,6 +752,96 @@ def _remove_metric(s: Session, args: dict) -> Any:
     return out
 
 
+# ---- a metric's own history, and the filing under one value -------------------
+def _disagreements(out: dict[str, Any]) -> list[dict[str, Any]]:
+    """The dates two filings disagree about, each with both values named.
+
+    **This is the picture, said.** The page drew two lines crossing a date and
+    left the reading to the eye; `timeline` already names which dates are
+    crossed, and this puts the values on them -- each with the filing that said
+    it and the day that filing became public -- so an agent can state the
+    disagreement without drawing anything. Nothing is computed here that the
+    rows do not already carry: it is the same points, grouped by the date they
+    are about.
+    """
+    filings = {f["document"]: f for f in out.get("filings") or []}
+    rows: list[dict[str, Any]] = []
+    for date in out.get("disagree") or []:
+        at = sorted(
+            (p for p in out.get("points") or []
+             if p["date"] == date and p["value"] is not None),
+            key=lambda p: (p["known"] or "", p["document"] or ""))
+        values = [{"value": p["value"], "document": p["document"],
+                   "known": p["known"],
+                   "form": filings.get(p["document"], {}).get("form")}
+                  for p in at]
+        said = ", and ".join(
+            f"{v['document']} (known {v['known']}) says {v['value']:g}"
+            for v in values)
+        rows.append({"date": date, "values": values,
+                     "says": f"about {date}, {said}"})
+    return rows
+
+
+@tool("read_metric_timeline",
+      "Every value one metric holds for one company: a row per filing per date, carrying "
+      "the `date` the number is about, the value, the `document` that said it and the "
+      "`known` day that filing became public. **Nothing is picked.** Two filings may "
+      "speak about one date and disagree -- a restatement is a second row beside the "
+      "first, and neither supersedes the other -- so `disagreements` names each such "
+      "date and gives both values with the filing each came from. That is the one thing "
+      "a chart was for, in rows: the dates are named rather than drawn, and `says` is "
+      "the sentence to repeat. `filings` says which dates each filing covers, read off "
+      "the rows naming it and never guessed across a gap. Refused when the metric table "
+      "cannot name its filing, because a history of rows that cannot say which filing "
+      "said what is not a history.",
+      {"type": "object",
+       "properties": {
+           "metric": {"type": "string", "description": "a metric id, from list_metrics"},
+           "filer": {"type": "string", "description": "a ticker, or a CIK"},
+       },
+       "required": ["metric", "filer"]},
+      scope="data")
+def _read_metric_timeline(s: Session, args: dict) -> Any:
+    from qanat.catalog import timeline
+
+    out = _asked(timeline, s.store, s.project,
+                 str(_need(args, "metric")), str(_need(args, "filer")))
+    return {"project": s.project.name, **out,
+            "disagreements": _disagreements(out)}
+
+
+@tool("trace_metric_value",
+      "Why one company's metric reads what it reads on one date: the value a screen "
+      "would see, the tables the metric is computed from, the filing the row itself "
+      "names -- its id, form, filing day and period end -- and that filing's tagged "
+      "facts. **The filing is the one the row names, not the last one before the "
+      "date**: the row carries it, so the chain a number is checked by is read rather "
+      "than guessed, and it does not change filing halfway down. The read is the same "
+      "bounded one a screen makes, so this cannot show a number a screen would not. "
+      "`version` pins the formula's digest, and a pinned read is still a read as of a "
+      "date.",
+      {"type": "object",
+       "properties": {
+           "metric": {"type": "string", "description": "a metric id, from list_metrics"},
+           "filer": {"type": "string", "description": "a ticker, or a CIK"},
+           "as_of": {"type": "string", "description": "the day to read as, YYYY-MM-DD"},
+           "version": {"type": "string",
+                       "description": "a definition digest from list_metrics, to pin "
+                                      "which formula answered"},
+       },
+       "required": ["metric", "filer", "as_of"]},
+      scope="data")
+def _trace_metric_value(s: Session, args: dict) -> Any:
+    from qanat.catalog import trace_value
+
+    pinned = args.get("version")
+    out = _asked(trace_value, s.store, s.project, str(_need(args, "metric")),
+                 str(_need(args, "filer")), str(_need(args, "as_of")),
+                 None if not pinned else str(pinned))
+    return {"project": s.project.name, **out}
+
+
 # ----------------------------------------------------------- the reading surface
 def _reading(fn, s, args, **kw):
     from qanat.reading import ReadingError
@@ -861,6 +970,54 @@ def _check_number(s: Session, args: dict) -> Any:
                     within=float(args.get("within") or 0.25))
 
 
+@tool("list_filing_progress",
+      "One company's filings and how far each has got: the filing itself, how many facts "
+      "were parsed out of it, how many sections were found in it, and which metrics it "
+      "has reached. **A filing has reached a metric when that metric holds a row naming "
+      "it** -- read off the row's `document`, not inferred from a nearby date -- so this "
+      "says where a company's filings stopped rather than guessing. One aggregate per "
+      "metric table, never a whole table. list_pending_work asks the same question of "
+      "the whole project.",
+      {"type": "object",
+       "properties": {
+           "filer": {"type": "string", "description": "a ticker, or a CIK"},
+           "limit": {"type": "integer", "default": 20,
+                     "description": "most filings, newest filed first"},
+       },
+       "required": ["filer"]},
+      scope="data")
+def _list_filing_progress(s: Session, args: dict) -> Any:
+    from qanat.catalog import progress
+
+    out = _asked(progress, s.store, s.project, str(_need(args, "filer")),
+                 limit=int(args.get("limit") or 20))
+    return {"project": s.project.name, **out}
+
+
+@tool("list_pending_work",
+      "What is left to do: which held filings are still missing facts, sections or a "
+      "metric value, and which transforms have been overtaken by something they read. "
+      "This is what a pass would have work to do on -- `run_project` after this one has "
+      "a scope, and nothing else on this surface could say what it is. **A form with no "
+      "section vocabulary is not pending sections**: an 8-K has none to find, and "
+      "counting it as work means the list never goes quiet. A filing whose facts are "
+      "not parsed yet says so under `blocked`, because a metric reads facts and cannot "
+      "run before them. `filer` narrows it to one company. Writes nothing.",
+      {"type": "object",
+       "properties": {
+           "filer": {"type": "string",
+                     "description": "only this company, a ticker or a CIK. Omit for "
+                                    "every filing the project holds"},
+       },
+       "required": []},
+      scope="data")
+def _list_pending_work(s: Session, args: dict) -> Any:
+    from qanat.catalog import pending
+
+    out = _asked(pending, s.store, s.project, filer=args.get("filer") or None)
+    return {"project": s.project.name, **out}
+
+
 @tool("stale_tables",
       "Tables whose rows were computed by a job that has changed since. Nothing is deleted when "
       "a transform is edited -- the rows simply stop being current. Anything reading them is "
@@ -952,6 +1109,58 @@ def _ingest_filings(s: Session, args: dict) -> Any:
                       [dict(c) for c in chosen], cache=args.get("cache"))
     except (FilingsError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
+
+
+@tool("preview_filing_removal",
+      "What removing one filing would take with it: the filing row, its facts, its "
+      "sections and every metric value naming it, counted per table, and the sentence "
+      "about what the removal costs -- a read as of a past date stops returning what it "
+      "returned before. **Removes nothing.** It is its own call rather than a flag on "
+      "remove_filing, and may be made without ever making that one, because the count "
+      "is what makes a removal safe: show it to the user and act on their yes.",
+      {"type": "object",
+       "properties": {
+           "accession": {"type": "string",
+                         "description": "the filing's accession, as find_filings and "
+                                        "read_company return it"},
+       },
+       "required": ["accession"]},
+      scope="full")
+def _preview_filing_removal(s: Session, args: dict) -> Any:
+    from qanat.removal import RemovalError, preview
+
+    try:
+        out = preview(s.store, s.project, str(_need(args, "accession")))
+    except RemovalError as exc:
+        raise ToolError(str(exc)) from exc
+    return {"project": s.project.name, **out}
+
+
+@tool("remove_filing",
+      "**Destructive and irreversible**: takes one filing out of the corpus with "
+      "everything derived from it -- its facts, its sections, the metric values naming "
+      "it and the cached body on disk -- as one job in the run log. Call "
+      "preview_filing_removal first and show the user what it names; the rows that go "
+      "are the rows it listed. An answer somebody was already given stops being "
+      "reproducible, and nothing puts it back but ingesting the filing again. "
+      "`jobs.yaml` is not touched: a removal is a job, never a definition a clock could "
+      "fire a second time.",
+      {"type": "object",
+       "properties": {
+           "accession": {"type": "string",
+                         "description": "the filing's accession. Cannot be undone"},
+       },
+       "required": ["accession"]},
+      writes=True,
+      scope="full")
+def _remove_filing(s: Session, args: dict) -> Any:
+    from qanat.removal import RemovalError, remove
+
+    try:
+        out = remove(s.store, s.project, s.root, str(_need(args, "accession")))
+    except RemovalError as exc:
+        raise ToolError(str(exc)) from exc
+    return {"project": s.project.name, **out}
 
 
 @tool("subscribe_filings",
