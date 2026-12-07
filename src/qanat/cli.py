@@ -12,15 +12,15 @@ thing whose caller is a program, and each one was a second implementation of a
 question a tool already answers -- a second place the behaviour could quietly
 differ. They are gone, each named below beside what replaced it:
 
-    ls        list_tables, list_pipeline, describe_table -- it was those three in one dump
+    ls        list_tables, list_definitions, describe_table -- it was those three in one dump
     graph     nothing. A terminal picture for a person, and its own markers
               disagreed with its legend
-    plan      the `plan` tool
-    prune     the `plan` tool's `prune` flag. The one irreversible verb does not
-              belong at the top level, and folding it in means you see the list
-              from the same call that acts on it
-    run       the `run` tool
-    screen    the `screen` tool
+    plan      the `preview_changes` tool
+    prune     the `preview_changes` tool's `prune` flag. The one irreversible verb
+              does not belong at the top level, and folding it in means you see
+              the list from the same call that acts on it
+    run       the `run_project` tool
+    screen    the `screen_companies` tool
 
 **What stays, stays because there is nothing to ask.** `init` runs before a
 project exists. `mcp` is the transport. `check` is deliberate: somebody
@@ -48,19 +48,22 @@ server that happened to carry MCP on one endpoint.** Those are two programs, not
 two settings, and `--http` was the tell: **a flag that changes what the program
 is belongs in the verb.**
 
-It was wrong a second way once the pages arrived. An HTTP server carrying only
-pages was still called `mcp`, and `/mcp` was on the port whether the person
-wanted it or not -- there was no flag to take it off.
+It was wrong a second way once a second door arrived. An HTTP server carrying
+only that door was still called `mcp`, and `/mcp` was on the port whether the
+person wanted it or not -- there was no flag to take it off.
 
     qanat mcp                      stdio. The agent's child process
     qanat serve --mcp              /mcp over HTTP
     qanat serve --mcp --schedule   /mcp and the clock, one program
     qanat schedule                 the clock alone, no port
 
-**`--app` is gone, and it is not inverted.** It served pages and a JSON API at
-`/` for a person with a browser, and there is no such person: Qanat is reached
-through an agent. So there is no `--no-app` and no `qanat app` -- the flag is
-unrecognised, and `/mcp` is the only thing this server answers on.
+**`--app` is gone, and it is not inverted.** It served a human-facing surface
+and a JSON surface beside it at `/`, and there is no such caller: Qanat is
+reached through an agent. So there is no `--no-app` and no `qanat app` -- the
+flag is unrecognised, and `/mcp` is the only thing this server answers on.
+Everything that door held is a tool: `read_metric_timeline`,
+`trace_metric_value`, `list_filing_progress`, `list_pending_work`,
+`preview_filing_removal` and `remove_filing`.
 
 **The verb names the program, and a flag only ever adds a door.** Never
 subtracts: there is no `--no-mcp`, so each arrangement has exactly one spelling
@@ -107,15 +110,15 @@ def _load(args):
 #: picture for a person out of a thing whose caller is a program, and its own
 #: markers disagreed with its legend -- `○ 4 rows` for a table `ls` drew as `●`.
 MOVED = {
-    "ls": "the list_tables, list_pipeline and describe_table tools. `ls` was those "
-          "three in one dump",
+    "ls": "the list_tables, list_definitions and describe_table tools. `ls` was "
+          "those three in one dump",
     "graph": "nothing. It drew the pipeline for a person to look at, and this is "
              "reached by an agent",
-    "plan": "the `plan` tool",
-    "prune": "the `plan` tool's `prune` flag, so you see the orphans from the same "
-             "call that drops them",
-    "run": "the `run` tool",
-    "screen": "the `screen` tool",
+    "plan": "the `preview_changes` tool",
+    "prune": "the `preview_changes` tool's `prune` flag, so you see the orphans "
+             "from the same call that drops them",
+    "run": "the `run_project` tool",
+    "screen": "the `screen_companies` tool",
 }
 
 
@@ -248,7 +251,7 @@ def _opened(args):
     **The lock is taken here rather than on the first write.** Both callers serve
     or run for as long as they are up, so a project already held by another
     program has to be refused while somebody is still watching the terminal --
-    not an hour later, as a 500 on a page.
+    not an hour later, as a failed tool call in the middle of somebody's work.
     """
     from qanat.plan import plan as plan_project
     from qanat.project import validate
@@ -380,7 +383,8 @@ def cmd_serve(args) -> int:
 
     **The verb is the program and the flag is its door.** `--mcp` is the tool
     endpoint for an agent or for hosted Margiana, and it is the only door there
-    is -- `--app`, the pages and `/api`, went with the pages. `--schedule` puts
+    is -- `--app` and the human-facing surface under it are deleted, and what
+    they held is on the tool surface. `--schedule` puts
     the clock in this process too; it shares the store and its one lock, so
     **the clock here is not a second writer** -- two of *these processes* on one
     project would be.
@@ -411,7 +415,7 @@ def cmd_serve(args) -> int:
             ws.close_all()
             return 1
     elif not ws.names():
-        print(f"  {D}no project in {home} yet -- the app opens on Settings to create one{X}",
+        print(f"  {D}no project in {home} yet -- an agent makes one with create_project{X}",
               flush=True)
     try:
         return serve_http(None, scope=args.scope, host=args.host, port=args.port,
@@ -424,7 +428,7 @@ def _home_and_start(args) -> tuple[Path, str | None]:
     """The home folder, and the project this was started inside, if it is in it.
 
     `--home`, then `QANAT_HOME`, then `~/qanat` -- always, wherever this runs.
-    Qanat writes into its home (a new project, the theme), so the home is never
+    Qanat writes into its home (`create_project` lands there), so the home is never
     a folder that happens to hold a project beside unrelated things. Started
     inside a project in the home, that project opens; started inside one
     anywhere else, it does not, and a line says why.
@@ -487,9 +491,9 @@ class _Doors(argparse.ArgumentParser):
 
     def error(self, message: str) -> None:  # type: ignore[override]
         if "--app" in message:
-            message += ("\n`--app` is gone with the pages -- Qanat is reached through an "
-                        "agent over MCP, and nothing outside /mcp answers. The doors on "
-                        "`qanat serve` are `--mcp` and `--schedule`.")
+            message += ("\n`--app` and the surface it served are deleted -- Qanat is reached "
+                        "through an agent over MCP, and nothing outside /mcp answers. The "
+                        "doors on `qanat serve` are `--mcp` and `--schedule`.")
         super().error(message)
 
 

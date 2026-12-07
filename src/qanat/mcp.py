@@ -756,7 +756,7 @@ def _remove_metric(s: Session, args: dict) -> Any:
 def _disagreements(out: dict[str, Any]) -> list[dict[str, Any]]:
     """The dates two filings disagree about, each with both values named.
 
-    **This is the picture, said.** The page drew two lines crossing a date and
+    **This is the picture, said.** A chart drew two lines crossing a date and
     left the reading to the eye; `timeline` already names which dates are
     crossed, and this puts the values on them -- each with the filing that said
     it and the day that filing became public -- so an agent can state the

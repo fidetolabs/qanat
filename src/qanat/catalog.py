@@ -1,11 +1,11 @@
 """What a project holds: its tables and the definitions that fill them.
 
-**Moved out of `mcp.py`** so a second door reads the same answers. The tools
-behind `list_tables`, `describe_table`, `sample_table`, `trace_table` and
-`list_definitions` worked these out inside the handler -- the freshness check in
-particular, which is the one thing that says a metric is a week behind -- and an app
-page needing the same answer would have had to copy it. Two copies drift, so
-the logic lives here and both doors call it.
+**Moved out of `mcp.py`** so the answer lives once, below the tools. The
+handlers behind `list_tables`, `describe_table`, `sample_table`, `trace_table`
+and `list_definitions` worked these out inline -- the freshness check in
+particular, which is the one thing that says a metric is a week behind -- and
+anything else needing the same answer would have had to copy it. Two copies
+drift, so the logic lives here and every tool calls it.
 """
 
 from __future__ import annotations
@@ -167,10 +167,11 @@ def progress(store: Store, project: Project, filer: str,
              limit: int = 20) -> dict[str, Any]:
     """One filer's filings, and how far each has got: raw, facts, spans, metrics.
 
-    **A page needs this and no tool gives it**, so it is here and not on the MCP
-    surface: an agent asks `read_company` and reads the counts, and a person
-    wants the three marks on one row. Built on `read_company` so the two cannot
-    disagree about what is held.
+    **`list_filing_progress` is the tool over this**, and it is the only caller:
+    `read_company` gives the counts, and this puts the three marks -- facts,
+    sections, metrics -- on one row per filing so an agent can say how far each
+    one has got. Built on `read_company` so the two cannot disagree about what
+    is held.
 
     A filing has *reached* a metric when that metric holds a value for the filer
     dated on or after the day it was filed -- the value a read as of that day
@@ -227,8 +228,8 @@ def _documents_with_a_row(store: Store, ref: str,
     """Which documents this table holds anything for.
 
     **One row per document, never the rows themselves.** The corpus is the big
-    thing here, and a page asking *what is left to do* must not pull it to count
-    it.
+    thing here, and `list_pending_work` asking *what is left to do* must not
+    pull it to count it.
     """
     if not store.exists(ref) or not _column(store, ref, "document"):
         return set()
@@ -261,7 +262,7 @@ def _metric_documents(store: Store, project: Project) -> dict[str, set[str]]:
     table that cannot name a filing has reached none of them as far as anybody
     can check, so every filing shows as still owing this metric -- which is
     true, because the table has to be rebuilt before it can be read at all.
-    Refusing here would take down the whole progress page over a work list.
+    Refusing here would take `list_filing_progress` down over a work list.
     """
     out: dict[str, set[str]] = {}
     for mid in project.metric_ids():
@@ -339,9 +340,10 @@ def pending(store: Store, project: Project,
     """Which held filings are missing facts, sections or metrics.
 
     **Nothing else in Qanat could say what is left to do.** `progress` answers it
-    one filer at a time and is the page's drawing; this answers it for the
-    project, which is what a button deciding whether to offer a pass needs, and
-    what a scoped pass needs in order to have a scope.
+    one filer at a time, behind `list_filing_progress`; this answers it for the
+    whole project, behind `list_pending_work`, which is what an agent deciding
+    whether a pass is worth running needs, and what a scoped pass needs in
+    order to have a scope.
 
     **The three rules are `progress`'s rules**, so the two cannot disagree about
     whether a filing has got somewhere:
@@ -444,9 +446,9 @@ def pending(store: Store, project: Project,
         counts["facts"] += int(row["facts"])
         counts["sections"] += int(row.get("sections", False))
         # **A filing is listed for what it is missing of its own.** Its metrics
-        # are reported either way, because the mark on the page is per filing --
-        # but a metric that has already run and found nothing here is not work,
-        # or the button would never go quiet.
+        # are reported either way, because the mark is per filing -- but a
+        # metric that has already run and found nothing here is not work, or
+        # the answer would never come back empty.
         if row["facts"] or row.get("sections") or (row["metrics"] and behind):
             counts["filings"] += 1
             rows.append(row)
@@ -462,21 +464,21 @@ def timeline(store: Store, project: Project, mid: str,
              filer: str) -> dict[str, Any]:
     """One company's whole series for one metric, every filing's opinion of it.
 
-    **The read the chart is drawn from, and the answer to *which dates does this
-    filing cover*.** A metric row carries the filing it came from, so covering is
+    **The read behind `read_metric_timeline`, and the answer to *which dates does
+    this filing cover*.** A metric row carries the filing it came from, so covering is
     read rather than inferred: a filing covers the dates of the rows that name
     it, and nothing is assumed about the gaps between them. Two filings may
     cover one date and disagree, and neither supersedes the other -- which date
     a reader is given depends on when they are reading from, and that is
     `metric_values`' job, not this one's.
 
-    **Every vintage, unfiltered.** This is the page that exists to show that two
-    filings said different things, so it must not quietly pick one.
+    **Every vintage, unfiltered.** This exists to show that two filings said
+    different things, so it must not quietly pick one.
 
-    **A metric table that names no filing is refused.** There is no timeline to
-    draw from rows that cannot say which filing they came from, and drawing one
-    anyway -- which is what selecting `NULL` for `document` and `known` did --
-    is a chart of the one thing it is for, left blank.
+    **A metric table that names no filing is refused.** There is no timeline in
+    rows that cannot say which filing they came from, and answering anyway --
+    which is what selecting `NULL` for `document` and `known` did -- leaves the
+    one thing it is for blank.
     """
     from qanat.metrics import cannot_name_its_filing, unnamed_source
     from qanat.reading import resolve_filer
@@ -492,9 +494,9 @@ def timeline(store: Store, project: Project, mid: str,
     if not ref or store.table_info(ref) is None or not ids:
         return out
 
-    # **A line per filing needs the filing named, so a table that cannot name
-    # one is refused rather than drawn with nulls.** It used to select `NULL AS
-    # doc` and `NULL AS k`, which drew a chart whose whole subject -- which
+    # **A row per filing needs the filing named, so a table that cannot name
+    # one is refused rather than answered with nulls.** It used to select `NULL
+    # AS doc` and `NULL AS k`, which returned rows whose whole subject -- which
     # filing said what, and where two of them disagree -- was blank, and left a
     # reader to read the blanks as *one filing said all of this*.
     columns = [c for c, _ in (store.table_info(ref).columns or [])]
@@ -535,8 +537,8 @@ def timeline(store: Store, project: Project, mid: str,
     ]
 
     # **Where two filings gave different numbers for one date.** Computed here
-    # and not in the page: a page working it out itself is logic above the
-    # service layer, and this is the one thing the chart is for.
+    # and not left to the caller: an agent working it out from the rows is logic
+    # above the library, and this is the one thing the timeline is for.
     by_date: dict[str, set[float]] = {}
     for p in points:
         if p["value"] is not None:

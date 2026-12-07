@@ -17,8 +17,8 @@ MCP session is another. A holder selects one project and every call it makes
 lands there, so no call carries a project name a slip could get wrong.
 
 The tools call this module and nothing else for any of it. There was a second
-caller -- the pages -- and keeping the two from drifting apart is why the logic
-is here rather than in either of them.
+caller once, the door that is deleted, and keeping the two from drifting apart
+is why the logic is here rather than in a handler.
 """
 
 from __future__ import annotations
@@ -468,7 +468,7 @@ class Workspace:
             out["running"] = []
         out["created_at"] = created_at(root)
         # None until something changes in it: creating a project is not work
-        # done in it, and the page says "—" rather than repeat the created date.
+        # done in it, and a caller says "—" rather than repeat the created date.
         out["last_updated"] = used
         # The contact this project sends to the SEC, or None. Listed so a person
         # -- or an agent -- sees which project would have a find refused.
@@ -584,8 +584,8 @@ class Workspace:
 
     # ---- the SEC contact ---------------------------------------------------------
     #: **No tool writes this.** `list_projects` reports a project's contact and
-    #: nothing on the MCP surface sets it -- the page's settings panel was the
-    #: only caller of `set_user_agent`, and it is gone. Until a tool exists, a
+    #: nothing on the MCP surface sets it -- the settings route on the deleted
+    #: door was the only caller of `set_user_agent`, and it is gone. Until a tool exists, a
     #: contact is `SEC_USER_AGENT` in the environment or a line written by hand
     #: into the project's own `.qanat/settings.yaml`. Kept here, with no caller,
     #: because the behaviour is real and the gap is the thing to fix.

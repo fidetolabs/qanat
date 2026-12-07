@@ -150,9 +150,10 @@ def create_app(
     """A FastAPI app carrying the doors it is asked for.
 
     **`doors` names what gets mounted, and `mcp` is the only one there is.**
-    There was a second -- `app`, the pages and `/api` at `/` -- and it went with
-    the pages: Qanat is reached through an agent, so nothing outside `/mcp`
-    answers. `/health` is the server answering for itself and is not a door.
+    There was a second -- `app`, a human-facing surface and JSON routes at `/`
+    -- and it is deleted: Qanat is reached through an agent, so nothing outside
+    `/mcp` answers. `/health` is the server answering for itself and is not a
+    door.
 
     **`workspace` is a home folder of projects**, several of them open at once,
     each MCP session working in the one it selected. Without it this serves the

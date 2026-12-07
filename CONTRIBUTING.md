@@ -20,11 +20,14 @@ uv run qanat serve --mcp --schedule     # both, at http://127.0.0.1:8421/mcp
 uv run qanat serve --mcp --scope authoring   # the tool endpoint, able to author
 ```
 
-`--app` is not a flag: the pages and their JSON API are gone, and `/mcp` is the
-only thing `qanat serve` answers on.
+`--app` is not a flag: that second door and the JSON endpoints under it are
+gone, and `/mcp` is the only thing `qanat serve` answers on. Everything it held
+is a tool — `read_metric_timeline`, `trace_metric_value`, `list_filing_progress`,
+`list_pending_work`, `preview_filing_removal` and `remove_filing`.
 
-There is no `qanat run`: running the graph is the `run` tool, which is what an
-agent calls. `qanat schedule --run-now` fires every definition once at startup, which is
+There is no `qanat run`: running the graph is the `run_project` tool, which is
+what an agent calls. `qanat schedule --run-now` fires every definition once at
+startup, which is
 the equivalent from a shell.
 
 Or with pip: `pip install -e ".[dev]"`.
@@ -86,7 +89,7 @@ table below if you want to know why the pieces are arranged this way rather than
 | Reading | `src/qanat/reading.py` | The reading tools. Every one of them filters in SQL |
 | Filings — XBRL | `src/qanat/xbrl.py` | Inline XBRL: contexts, units, scale, signs |
 | Filings — sections | `src/qanat/sections.py` | Section boundaries, and the span each one records |
-| Screen | `src/qanat/screen.py` | Which companies passed, on a date or over a window. `run` takes a saved filter or clauses |
+| Screen | `src/qanat/screen.py` | Which companies passed, on a date or over a window. `screen_companies` takes a saved filter or clauses |
 | Filters | `src/qanat/filters.py` | The operator's saved filters: list, save, remove, and their clauses |
 | Catalog | `src/qanat/catalog.py` | What a project holds: tables, definitions and their freshness, a filing's progress, a value's trace |
 | MCP (stdio) | `src/qanat/mcp.py` | The tool surface, and the four scopes |
