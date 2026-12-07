@@ -1,8 +1,12 @@
-"""Projects in one home folder, from both doors (T-16).
+"""Projects in one home folder, over the one door there is (T-16).
 
-The app and the MCP tools call the same `projects.py`, so a project made at one
-door is there at the other; an MCP session works in the one project it selected;
-and nobody deletes a project somebody is working in.
+The tools call `projects.py` and nothing else for any of it, so a project made
+by a tool is the project the home folder has; an MCP session works in the one
+project it selected; and nobody deletes a project somebody is working in.
+
+**This was written against two doors.** The pages had their own half of every
+answer here, and it is gone -- what is left asks the tools, or asks the library
+directly where the behaviour has no tool behind it.
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ from fastapi.testclient import TestClient
 
 from qanat.mcp_http import create_app
 from qanat.projects import (
+    SERVER,
     ProjectsError,
     Workspace,
     project_env,
@@ -28,8 +33,8 @@ HOST = {"host": "127.0.0.1"}
 
 
 def client(home: Path, scope: str = "authoring", start_in: str | None = None) -> TestClient:
-    ws = Workspace(home, doors=("mcp", "app"))
-    app = create_app(None, scope, doors=("mcp", "app"), workspace=ws, start_in=start_in)
+    ws = Workspace(home, doors=("mcp",))
+    app = create_app(None, scope, doors=("mcp",), workspace=ws, start_in=start_in)
     return TestClient(app, base_url="http://127.0.0.1", headers=HOST)
 
 
@@ -61,45 +66,30 @@ def call(c: TestClient, sid: str, tool: str, **args) -> tuple[bool, object]:
 
 
 # ---- starting with nothing ------------------------------------------------------
-def test_the_app_starts_with_no_project_and_says_so(tmp_path: Path):
+def test_a_server_over_an_empty_home_says_it_holds_nothing(tmp_path: Path):
+    """`/health` is the server answering for itself, not a door: it holds no
+    project of its own until it is started inside one."""
     c = client(tmp_path / "home")
     try:
-        h = c.get("/api/health").json()
-        assert h["project"] is None and h["manages_projects"] is True
-        r = c.get("/api/tables")
-        assert r.status_code == 409
-        assert r.json() == {"detail": "There is no project to open.", "no_project": True}
+        h = c.get("/health").json()
+        assert h["project"] is None and h["home"] == str(tmp_path / "home")
+        err, said = call(c, session(c), "list_tables")
+        assert err and "whether to create a new one" in said
     finally:
         close(c)
 
 
-def test_the_app_opens_on_the_project_used_last(tmp_path: Path):
-    home = tmp_path / "home"
-    ws = Workspace(home)
-    ws.create("older")
-    ws.create("newer")
-    stamp(home / "older", "2026-01-01T00:00:00Z")
-    stamp(home / "newer", "2026-06-01T00:00:00Z")
-    c = client(home)
-    try:
-        assert c.get("/api/health").json()["project"] == "newer"
-        assert c.get("/api/tables").status_code == 200
-    finally:
-        close(c)
-
-
-# ---- one service, two doors -------------------------------------------------------
-def test_a_project_made_at_one_door_is_there_at_the_other(tmp_path: Path):
+# ---- one service, one door --------------------------------------------------------
+def test_a_project_made_by_a_tool_is_the_one_the_home_holds(tmp_path: Path):
     c = client(tmp_path / "home")
     try:
-        assert c.post("/api/projects", json={"name": "from-page"}).status_code == 200
         sid = session(c)
         err, out = call(c, sid, "create_project", name="from-tool")
         assert not err, out
         err, listed = call(c, sid, "list_projects")
-        assert {p["name"] for p in listed["projects"]} == {"from-page", "from-tool"}
-        page = c.get("/api/projects").json()
-        assert {p["name"] for p in page["projects"]} == {"from-page", "from-tool"}
+        assert {p["name"] for p in listed["projects"]} == {"from-tool"}
+        held = c.app.state.qanat_workspace.names()
+        assert held == ["from-tool"], "the tool's answer and the folder disagree"
     finally:
         close(c)
 
@@ -115,22 +105,19 @@ def test_the_order_is_last_updated_and_opening_or_closing_never_moves_it(tmp_pat
     stamp(home / "c", "2026-03-01T00:00:00Z")
     c = client(home)
     try:
-        def order() -> list[str]:
-            return [p["name"] for p in c.get("/api/projects").json()["projects"]]
-        assert order() == ["c", "b", "a"]
-        c.post("/api/projects/close")
-        c.post("/api/projects/a/select")
-        c.post("/api/projects/close")
         sid = session(c)
+
+        def order() -> list[str]:
+            _, listed = call(c, sid, "list_projects")
+            return [p["name"] for p in listed["projects"]]
+        assert order() == ["c", "b", "a"]
         call(c, sid, "select_project", name="a")
         call(c, sid, "close_project")
         call(c, sid, "select_project", name="b")
         call(c, sid, "close_project")
         assert order() == ["c", "b", "a"]
-        _, listed = call(c, sid, "list_projects")
-        assert [p["name"] for p in listed["projects"]] == ["c", "b", "a"]
         # a change does move it: a contact saved on `a`
-        c.put("/api/projects/a/settings", json={"user_agent": "A a@example.com"})
+        c.app.state.qanat_workspace.set_user_agent("a", "A a@example.com")
         assert order()[0] == "a"
     finally:
         close(c)
@@ -241,15 +228,20 @@ def test_delete_refuses_the_sessions_own_project(tmp_path: Path):
 
 
 def test_delete_refuses_a_project_another_holder_is_working_in(tmp_path: Path):
+    """The server itself is a holder -- it keeps the project it was started
+    inside open and locked -- and it used to be named *the app*."""
     home = tmp_path / "home"
     ws = Workspace(home)
     ws.create("busy")
     ws.create("free")
-    c = client(home)
+    c = client(home, start_in="busy")
     try:
-        c.post("/api/projects/busy/select")
-        err, said = call(c, session(c), "delete_project", name="busy", confirm=True)
-        assert err and "in use by the app" in said
+        assert c.app.state.qanat_workspace.selected(SERVER) == "busy"
+        sid = session(c)                                 # starts in 'busy' too
+        call(c, sid, "close_project")
+        call(c, sid, "select_project", name="free")      # not the one being deleted
+        err, said = call(c, sid, "delete_project", name="busy", confirm=True)
+        assert err and "in use by this server" in said
         assert (home / "busy").is_dir()
     finally:
         close(c)
@@ -269,12 +261,8 @@ def test_delete_refuses_a_project_with_a_job_running(tmp_path: Path, monkeypatch
         _, listed = call(c, sid, "list_projects")
         row = next(p for p in listed["projects"] if p["name"] == "working")
         assert row["status"] == "running" and row["running"][0]["job"] == "filings"
-        page = next(p for p in c.get("/api/projects").json()["projects"]
-                    if p["name"] == "working")
-        assert page["status"] == "running"
         ws2 = c.app.state.qanat_workspace
         ws2.release(sid)
-        ws2.release("app")      # the page opened it as the one used last
         with pytest.raises(ProjectsError, match="has a job running"):
             ws2.delete("working", "someone-else", confirm=True)
     finally:
@@ -288,7 +276,7 @@ def test_delete_refuses_a_project_another_program_holds(tmp_path: Path):
     # The parent process is alive, so a note naming it reads as a live holder.
     (home / "held" / "data").mkdir(exist_ok=True)
     (home / "held" / "data" / ".qanat-lock").write_text(json.dumps(
-        {"pid": os.getppid(), "serving": "http://127.0.0.1:9999", "doors": ["app"]}))
+        {"pid": os.getppid(), "serving": "http://127.0.0.1:9999", "doors": ["mcp"]}))
     c = client(home)
     try:
         sid = session(c)
@@ -297,22 +285,6 @@ def test_delete_refuses_a_project_another_program_holds(tmp_path: Path):
         assert row["status"] == "in use" and row["held_by"]["serving"].endswith(":9999")
         err, said = call(c, sid, "delete_project", name="held", confirm=True)
         assert err and "held by another program" in said
-    finally:
-        close(c)
-
-
-def test_the_page_checks_the_typed_name_itself(tmp_path: Path):
-    home = tmp_path / "home"
-    ws = Workspace(home)
-    ws.create("keep")
-    ws.create("other")
-    c = client(home)
-    try:
-        c.post("/api/projects/other/select")
-        assert c.delete("/api/projects/keep?confirm=kep").status_code == 400
-        assert (home / "keep").is_dir()
-        assert c.delete("/api/projects/keep?confirm=keep").status_code == 200
-        assert not (home / "keep").exists()
     finally:
         close(c)
 
@@ -340,11 +312,9 @@ def test_each_project_tool_sits_at_its_scope(tmp_path: Path):
     at = {t["name"]: t["scope"] for t in mcp.TOOLS if t.get("home")}
     assert at == {"list_projects": "data", "select_project": "data", "close_project": "data",
                   "create_project": "full", "delete_project": "authoring"}
-    c = client(tmp_path / "home", scope="research")
-    try:
-        assert c.post("/api/projects", json={"name": "x"}).status_code == 403
-    finally:
-        close(c)
+    offered = {t["name"] for t in mcp.tools_for("research")}
+    assert "create_project" not in offered and "delete_project" not in offered
+    assert "list_projects" in offered
 
 
 def test_stdio_offers_no_project_tools_and_says_why(tmp_path: Path):
@@ -394,35 +364,29 @@ def test_a_contact_without_an_email_is_refused(tmp_path: Path):
         save_user_agent(home / "a", "just a name")
 
 
-def test_the_contact_is_set_from_the_page_and_never_touches_the_project_files(tmp_path: Path):
+def test_setting_a_contact_never_touches_the_project_files(tmp_path: Path):
+    """**Nothing on the MCP surface calls this.** The settings panel was the only
+    caller of `set_user_agent`; `list_projects` reports a contact and no tool
+    writes one, so until there is a tool the ways in are `SEC_USER_AGENT` or a
+    line written by hand. The behaviour is held here rather than dropped with
+    the page that reached it."""
     home = tmp_path / "home"
-    Workspace(home).create("a")
+    ws = Workspace(home)
+    ws.create("a")
     before = {p: (home / "a" / p).read_bytes() for p in ("qanat.yaml", "jobs.yaml")}
-    c = client(home)
-    try:
-        r = c.put("/api/projects/a/settings", json={"user_agent": "Jane jane@example.com"})
-        assert r.status_code == 200
-        assert c.get("/api/settings").json()["user_agent"]["user_agent"] == "Jane jane@example.com"
-    finally:
-        close(c)
+
+    out = ws.set_user_agent("a", "Jane jane@example.com")
+    assert out["user_agent"] == "Jane jane@example.com"
+    assert ws.user_agent("a")["user_agent"] == "Jane jane@example.com"
+
     after = {p: (home / "a" / p).read_bytes() for p in ("qanat.yaml", "jobs.yaml")}
     assert before == after
     assert (home / "a" / ".qanat" / ".gitignore").read_text() == "*\n"
 
-
-def test_the_theme_is_kept_after_a_restart(tmp_path: Path):
-    home = tmp_path / "home"
-    c = client(home)
-    try:
-        assert c.put("/api/settings/theme", json={"theme": "fidetolabs-dark"}).status_code == 200
-        assert c.put("/api/settings/theme", json={"theme": "pink"}).status_code == 400
-    finally:
-        close(c)
-    c = client(home)
-    try:
-        assert c.get("/api/health").json()["theme"] == "fidetolabs-dark"
-    finally:
-        close(c)
+    src = (Path(__file__).parent.parent / "src" / "qanat").rglob("*.py")
+    callers = [p.name for p in src
+               if p.name != "projects.py" and "set_user_agent(" in p.read_text()]
+    assert callers == [], f"{callers} calls it now -- give it a test there and drop this note."
 
 
 # ---- the command line -----------------------------------------------------------------
@@ -458,23 +422,7 @@ def test_the_home_is_always_the_named_one_or_qanat(tmp_path: Path, monkeypatch, 
         elsewhere.resolve(), None)
 
 
-def test_the_app_layer_still_holds_no_sql_after_settings():
-    src = (Path(__file__).parent.parent / "src" / "qanat" / "app" / "api.py").read_text()
-    for word in ("SELECT ", "INSERT ", "DELETE FROM", "shutil", "rmtree"):
-        assert word not in src
-
-
-def test_the_pages_are_never_served_from_a_stale_cache(tmp_path: Path):
-    """A browser kept an old `app.js` and ran the old page against the new API."""
-    c = client(tmp_path / "home")
-    try:
-        for path in ("/", "/static/app.js", "/static/app.css"):
-            assert c.get(path).headers["cache-control"] == "no-cache", path
-    finally:
-        close(c)
-
-
-# ---- one open at a time in the app ----------------------------------------------------
+# ---- one open at a time ---------------------------------------------------------------
 def test_close_lets_the_project_go_and_its_lock_with_it(tmp_path: Path):
     from qanat.project import load
     from qanat.store import Store
@@ -483,9 +431,10 @@ def test_close_lets_the_project_go_and_its_lock_with_it(tmp_path: Path):
     Workspace(home).create("mine")
     c = client(home)
     try:
-        assert c.get("/api/health").json()["project"] == "mine"    # opened as the one used last
-        r = c.post("/api/projects/close").json()
-        assert r == {"closed": "mine", "released": True}
+        sid = session(c)
+        call(c, sid, "select_project", name="mine")
+        err, out = call(c, sid, "close_project")
+        assert not err and out == {"closed": "mine", "released": True}
         # nobody holds it now: another program takes the writer lock
         project, root = load(home / "mine")
         other = Store(project.store_url(root))
@@ -493,26 +442,9 @@ def test_close_lets_the_project_go_and_its_lock_with_it(tmp_path: Path):
             other.take_writer_lock(serving="test")
         finally:
             other.close()
-        # and the app does not jump back into it, or into anything else
-        assert c.get("/api/health").json()["project"] is None
-        assert c.get("/api/tables").status_code == 409
-    finally:
-        close(c)
-
-
-def test_a_second_project_cannot_be_opened_until_the_first_is_closed(tmp_path: Path):
-    home = tmp_path / "home"
-    ws = Workspace(home)
-    ws.create("first")
-    ws.create("second")
-    c = client(home)
-    try:
-        c.post("/api/projects/first/select")
-        r = c.post("/api/projects/second/select")
-        assert r.status_code == 400 and "Close 'first' first" in r.json()["detail"]
-        c.post("/api/projects/close")
-        assert c.post("/api/projects/second/select").status_code == 200
-        assert c.get("/api/health").json()["project"] == "second"
+        # and the session does not jump back into it, or into anything else
+        err, said = call(c, sid, "list_tables")
+        assert err and "Ask the user which project" in said
     finally:
         close(c)
 
@@ -522,12 +454,13 @@ def test_close_keeps_the_project_open_for_a_session_still_in_it(tmp_path: Path):
     Workspace(home).create("shared")
     c = client(home)
     try:
-        c.post("/api/projects/shared/select")
-        sid = session(c)
-        call(c, sid, "select_project", name="shared")
-        assert c.post("/api/projects/close").json() == {"closed": "shared", "released": False}
-        _, out = call(c, sid, "list_tables")
-        assert out["project"] == "shared"
+        a, b = session(c), session(c)
+        call(c, a, "select_project", name="shared")
+        call(c, b, "select_project", name="shared")
+        _, out = call(c, a, "close_project")
+        assert out == {"closed": "shared", "released": False}
+        _, still = call(c, b, "list_tables")
+        assert still["project"] == "shared"
     finally:
         close(c)
 
@@ -537,17 +470,19 @@ def test_close_is_refused_while_a_job_runs(tmp_path: Path, monkeypatch):
     Workspace(home).create("busy")
     c = client(home)
     try:
-        c.post("/api/projects/busy/select")
+        sid = session(c)
+        call(c, sid, "select_project", name="busy")
         monkeypatch.setattr(Workspace, "_running",
                             staticmethod(lambda o: [{"job": "parse_facts"}]))
-        r = c.post("/api/projects/close")
-        assert r.status_code == 400 and "parse_facts" in r.json()["detail"]
-        assert c.get("/api/health").json()["project"] == "busy"
+        err, said = call(c, sid, "close_project")
+        assert err and "parse_facts" in said
+        _, still = call(c, sid, "list_tables")
+        assert still["project"] == "busy"
     finally:
         close(c)
 
 
-def test_each_project_lists_its_own_sec_contact_on_both_doors(tmp_path: Path, monkeypatch):
+def test_each_project_lists_its_own_sec_contact(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("SEC_USER_AGENT", "Shell shell@example.com")
     home = tmp_path / "home"
     ws = Workspace(home)
@@ -556,27 +491,10 @@ def test_each_project_lists_its_own_sec_contact_on_both_doors(tmp_path: Path, mo
     save_user_agent(home / "set", "Jane jane@example.com")
     c = client(home)
     try:
-        page = c.get("/api/projects").json()
-        got = {p["name"]: p["sec_contact"] for p in page["projects"]}
-        assert got == {"set": "Jane jane@example.com", "unset": None}
-        assert page["shell_sec_contact"] == "Shell shell@example.com"
         _, listed = call(c, session(c), "list_projects")
-        assert {p["name"]: p["sec_contact"] for p in listed["projects"]} == got
-    finally:
-        close(c)
-
-
-def test_the_page_loads_its_assets_by_a_stamped_address(tmp_path: Path):
-    """A changed file gets a new address, so no browser cache can hold the old one."""
-    import re
-
-    c = client(tmp_path / "home")
-    try:
-        html = c.get("/").text
-        css = re.search(r'/static/app\.css\?v=([0-9a-f]{12})"', html)
-        js = re.search(r'/static/app\.js\?v=([0-9a-f]{12})"', html)
-        assert css and js, html
-        assert c.get(f"/static/app.css?v={css.group(1)}").status_code == 200
+        assert {p["name"]: p["sec_contact"] for p in listed["projects"]} == {
+            "set": "Jane jane@example.com", "unset": None}
+        assert listed["shell_sec_contact"] == "Shell shell@example.com"
     finally:
         close(c)
 
@@ -592,20 +510,6 @@ def test_a_stamp_older_than_the_old_word_does_not_win(tmp_path: Path):
     (home / "old" / ".qanat" / "state.yaml").write_text("last_used: '2026-11-09T07:00:00Z'\n")
     real_stamp(home / "old", "2026-11-09T02:00:00Z")
     assert last_updated(home / "old") == "2026-11-09T07:00:00Z"
-
-
-def test_a_running_server_serves_the_page_it_started_with(tmp_path: Path, monkeypatch):
-    """Read per request, an old server handed out a new page against its old API."""
-    from qanat.app import api
-
-    c = client(tmp_path / "home")
-    try:
-        before = c.get("/static/app.js").content
-        monkeypatch.setattr(api, "STATIC", tmp_path / "nowhere")   # the disk changes under it
-        assert c.get("/static/app.js").content == before
-        assert "/static/app.js?v=" in c.get("/").text
-    finally:
-        close(c)
 
 
 def test_a_project_made_by_init_has_a_created_date_and_no_update(tmp_path: Path):

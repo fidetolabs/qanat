@@ -298,6 +298,18 @@ def test_an_eight_k_is_found_by_its_filing_date_not_its_period(project, edgar):
 
 
 # -------------------------------------------- find, over several forms (T-01)
+def test_the_find_tool_takes_one_form_or_several():
+    """The schema says both, so a caller with one form need not wrap it in a
+    list. Held here rather than on the service function because the thing that
+    can drift is the declaration an agent reads."""
+    from qanat import mcp
+
+    tool = next(x for x in mcp.TOOLS if x["name"] == "find_filings")
+    form = tool["inputSchema"]["properties"]["form"]
+    assert form["type"] == ["string", "array"]
+    assert form["items"] == {"type": "string"}
+
+
 def test_one_search_takes_several_forms(project, edgar):
     """A filer's history is the 10-K and the 10-Q together.
 

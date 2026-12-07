@@ -12,12 +12,13 @@ time somebody selects it and stays open until the program stops, holding its
 lock (T-11) the whole while -- the CLI is refused on it in the meantime, and the
 refusal names this program (T-12).
 
-**Who is working where is held per holder.** The app is one holder; each MCP
-session is another. A holder selects one project and every call it makes lands
-there, so no call carries a project name a slip could get wrong.
+**Who is working where is held per holder.** The HTTP server is one holder; each
+MCP session is another. A holder selects one project and every call it makes
+lands there, so no call carries a project name a slip could get wrong.
 
-Both doors call this module and nothing else for any of it, which is what keeps
-the page and the tools from drifting apart.
+The tools call this module and nothing else for any of it. There was a second
+caller -- the pages -- and keeping the two from drifting apart is why the logic
+is here rather than in either of them.
 """
 
 from __future__ import annotations
@@ -34,20 +35,16 @@ from typing import Any
 
 import yaml
 
-#: The app is one holder. An MCP session is another, keyed by its session id.
-APP = "app"
-
-#: Beside the projects, in the home folder. The person's, not the data's.
-HOME_FILE = ".qanat-home.yaml"
+#: The HTTP server itself is one holder -- it holds the project it was started
+#: inside, open and locked, for as long as it runs. An MCP session is another,
+#: keyed by its session id. It was called `APP` while the pages were a door.
+SERVER = "server"
 
 #: Inside each project. Ignored by git from the inside, so a project committed
 #: to a repository never carries a contact address or a clock reading.
 LOCAL_DIR = ".qanat"
 STATE_FILE = "state.yaml"
 SETTINGS_FILE = "settings.yaml"
-
-THEMES = ("fidetolabs-white", "fidetolabs-dark")
-DEFAULT_THEME = "fidetolabs-white"
 
 #: A folder name a person can type and a URL can carry without escaping.
 _NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
@@ -203,9 +200,9 @@ def _note(root: Path) -> dict[str, Any]:
 
 
 def _who(holders: list[str]) -> str:
-    """'the app and 2 MCP sessions', said once rather than listed per holder."""
-    parts = ["the app"] if APP in holders else []
-    n = sum(1 for h in holders if h != APP)
+    """'this server and 2 MCP sessions', said once rather than listed per holder."""
+    parts = ["this server"] if SERVER in holders else []
+    n = sum(1 for h in holders if h != SERVER)
     if n:
         parts.append("an MCP session" if n == 1 else f"{n} MCP sessions")
     return " and ".join(parts)
@@ -242,7 +239,6 @@ class Workspace:
         self._opened: dict[str, Opened] = {}
         self._selected: dict[str, str] = {}
         self._lock = threading.RLock()
-        self._theme = DEFAULT_THEME
         if self.pinned and state is not None:
             # A store somebody already opened, with its scheduler: hand it over
             # rather than opening a second one, which is what StoreBusy is for.
@@ -351,7 +347,7 @@ class Workspace:
     def select(self, holder: str, name: str) -> dict[str, Any]:
         """Point `holder` at a project, opening it if this program has not yet.
 
-        **One at a time, at both doors: close the current one first.** A holder
+        **One at a time: close the current one first.** A holder
         already working in another project is refused, so moving between
         projects is always two acts somebody chose -- close, then select.
         """
@@ -415,11 +411,6 @@ class Workspace:
         if name is not None:
             with contextlib.suppress(Exception):
                 stamp(self._root(name))
-
-    def latest(self) -> str | None:
-        """The project changed last, which the app opens on."""
-        rows = self.list()["projects"]
-        return rows[0]["name"] if rows else None
 
     # ---- what each one is doing --------------------------------------------------
     @staticmethod
@@ -591,26 +582,13 @@ class Workspace:
         return {"path": str(root), "files": files, "bytes": size, "tables": tables,
                 "filters": filters}
 
-    # ---- the person's settings ---------------------------------------------------
-    def theme(self) -> str:
-        if self.home is None:
-            return self._theme
-        got = _read_yaml(self.home / HOME_FILE).get("theme")
-        return got if got in THEMES else DEFAULT_THEME
-
-    def set_theme(self, theme: str) -> str:
-        if theme not in THEMES:
-            raise ProjectsError(f"There is no theme called '{theme}'. There are: {', '.join(THEMES)}.")
-        if self.home is None:
-            self._theme = theme
-            return theme
-        self.home.mkdir(parents=True, exist_ok=True)
-        path = self.home / HOME_FILE
-        got = _read_yaml(path)
-        got["theme"] = theme
-        _write_yaml(path, got)
-        return theme
-
+    # ---- the SEC contact ---------------------------------------------------------
+    #: **No tool writes this.** `list_projects` reports a project's contact and
+    #: nothing on the MCP surface sets it -- the page's settings panel was the
+    #: only caller of `set_user_agent`, and it is gone. Until a tool exists, a
+    #: contact is `SEC_USER_AGENT` in the environment or a line written by hand
+    #: into the project's own `.qanat/settings.yaml`. Kept here, with no caller,
+    #: because the behaviour is real and the gap is the thing to fix.
     def user_agent(self, name: str) -> dict[str, Any]:
         root = self._need(name)
         return {"project": name, "user_agent": settings(root).get("user_agent"),
@@ -623,6 +601,6 @@ class Workspace:
         return {"project": name, **out}
 
 
-__all__ = ["APP", "DEFAULT_THEME", "THEMES", "Opened", "ProjectsError", "Workspace",
+__all__ = ["SERVER", "Opened", "ProjectsError", "Workspace",
            "created_at", "default_home", "last_updated", "project_env", "save_user_agent", "settings",
            "stamp"]

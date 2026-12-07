@@ -17,9 +17,11 @@ uv run qanat check                      # hold it against the stage contract
 uv run qanat mcp                        # serve it to an agent over stdio
 uv run qanat schedule --run-now         # the clock, serving nothing
 uv run qanat serve --mcp --schedule     # both, at http://127.0.0.1:8421/mcp
-uv run qanat serve --app --scope authoring   # the pages alone, at http://127.0.0.1:8421/
-uv run qanat serve --mcp --app --scope authoring  # one process, both doors
+uv run qanat serve --mcp --scope authoring   # the tool endpoint, able to author
 ```
+
+`--app` is not a flag: the pages and their JSON API are gone, and `/mcp` is the
+only thing `qanat serve` answers on.
 
 There is no `qanat run`: running the graph is the `run` tool, which is what an
 agent calls. `qanat schedule --run-now` fires every definition once at startup, which is
@@ -89,7 +91,6 @@ table below if you want to know why the pieces are arranged this way rather than
 | Catalog | `src/qanat/catalog.py` | What a project holds: tables, definitions and their freshness, a filing's progress, a value's trace |
 | MCP (stdio) | `src/qanat/mcp.py` | The tool surface, and the four scopes |
 | MCP (HTTP) | `src/qanat/mcp_http.py` | The same tools on `/mcp`, with Host and token checks |
-| App | `src/qanat/app/` | With `--app`: pages and a JSON API at `/`, for the person running this Qanat. Calls the service layer, never `/mcp`, and holds no logic |
 | CLI | `src/qanat/cli.py` | `init`, `check`, `mcp`, `serve`, `schedule`. Nothing else, and **there is no `migrate`** -- a 0.10.x project is refused at load with the keys it got wrong named |
 | Filings | `src/qanat/filings.py` | Which filings exist, which parse, and landing the chosen ones |
 | Metrics | `src/qanat/metrics.py` | Defining a metric, and refusing a formula that will not run |

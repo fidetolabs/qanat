@@ -2,6 +2,149 @@
 
 ## Unreleased
 
+### The pages, their JSON API and the `--app` door are deleted
+
+**1,735 lines of application and 861 of its tests.** `src/qanat/app/api.py` (588), `static/app.js`
+(896), `app.css` (195), the shell and the two svgs, `__init__.py`, and the 59 tests in
+`tests/test_app.py`. `qanat serve --app`, the `--app` half of `serve` and every route outside `/mcp`
+went with them. Nothing imports `qanat.app`, because there is no `qanat.app`.
+
+**The flag is unrecognised, not inverted.** There is no `--no-app` and no `qanat app` — the CLI's own
+rule is that a flag only ever adds a door, so a door that is gone is gone rather than defaulted off.
+`qanat serve --app` exits 2 with argparse's `unrecognized arguments: --app`, and because that
+sentence alone leaves somebody typing it out of habit guessing, the refusal names what is left: *the
+doors on `qanat serve` are `--mcp` and `--schedule`*. `qanat serve` with no door is still refused;
+`--mcp` and `--schedule` are what remain.
+
+**One door, so one surface.** The page shell used to pass the token check without a token, because a
+browser cannot attach a bearer header to a page load; that exemption is gone with the shell, and
+every path now needs the token when one is set. `/health` is still the server answering for itself
+and is still not a door.
+
+**What else was only ever page furniture.** The home folder's theme (`THEMES`, `set_theme`,
+`.qanat-home.yaml`) was a colour scheme for a browser and has no tool and no reason for one.
+`Workspace.latest()` answered *which project does the app open on*, and nothing opens on a project
+now — an MCP session selects one. Both are deleted. The holder key the HTTP server registers itself
+under was called `APP` and said *in use by the app* when a delete was refused; it is `SERVER` and
+says *in use by this server*, which is what it always meant.
+
+#### Every one of the 59 deleted tests, accounted for
+
+**Twenty asserted page markup or client-side rendering, and are dropped.** They read `app.js`,
+`app.css`, `index.html` or `api.py` as text and asserted on substrings in them, so there is nothing
+left for them to be about: `test_the_page_and_its_files_are_served`,
+`test_the_page_shell_passes_without_the_token_and_the_api_does_not`,
+`test_the_ingest_page_no_longer_offers_a_transform_button`,
+`test_the_top_button_asks_only_for_what_is_pending`,
+`test_the_page_reads_whether_there_is_anything_to_do`,
+`test_a_metric_control_appears_only_where_running_it_would_change_something`,
+`test_the_button_counts_two_kinds_of_work`,
+`test_a_blocked_control_is_drawn_disabled_with_its_reason`,
+`test_a_row_control_posts_a_kind_and_one_filing`,
+`test_the_nav_resumes_a_page_instead_of_resetting_it`,
+`test_the_route_takes_the_query_off_before_the_path`,
+`test_the_search_is_part_of_the_route_and_its_answer_is_kept`,
+`test_the_ticks_are_kept_and_a_landed_filing_stops_being_tickable`,
+`test_the_page_does_not_scroll_sideways_on_a_narrow_window`,
+`test_the_chart_is_inline_svg_with_no_library`,
+`test_the_page_does_not_work_out_which_dates_disagree`,
+`test_the_chart_does_not_shadow_the_html_escaper`,
+`test_the_company_is_in_the_route_so_a_link_lands_on_the_same_chart`,
+`test_the_formula_box_asks_for_all_five_columns` and `test_the_app_layer_holds_no_sql`, which read
+`api.py` to hold that no route carried SQL of its own.
+
+**Fourteen were library tests all along, and are moved to `tests/test_catalog.py` unchanged in
+substance.** Each called `catalog`, `metrics` or `removal` directly and used the app only to get a
+project with rows in it: `test_nothing_is_pending_when_every_filing_has_been_transformed`,
+`test_a_freshly_ingested_filing_is_the_only_thing_pending`,
+`test_a_form_with_no_section_vocabulary_is_never_pending_sections`,
+`test_pending_and_the_holdings_page_cannot_disagree` (now
+`test_pending_and_progress_cannot_disagree`), `test_pending_narrows_to_one_filer_by_ticker`,
+`test_pending_says_which_corpus_line_is_missing`,
+`test_a_project_with_no_spans_table_says_so_rather_than_false`,
+`test_pending_reads_no_whole_table`, `test_the_timeline_reads_no_whole_table`,
+`test_rows_as_of_use_the_clock_the_project_declares`,
+`test_the_metrics_list_still_answers_when_one_table_is_noteless`,
+`test_a_removal_is_a_job_with_its_own_kind`, `test_removing_a_filing_leaves_the_others_alone` and
+`test_a_removal_does_not_touch_the_project_files`. **This group is why the deletion needed an
+accounting at all.** The two bounded-read tests are the only thing standing between `pending` or a
+timeline and a full-table scan, and the two removal ones hold that a removal writes an execution row
+of its own kind and leaves `jobs.yaml` byte-identical. None of that has a tool test, and all four
+would have gone out with the pages unnoticed.
+
+**One asserted a tool's own schema and is moved to `tests/test_filings.py`**:
+`test_the_find_tool_and_the_find_route_take_the_same_forms` is now
+`test_the_find_tool_takes_one_form_or_several`, which is the half of it that still has two sides —
+the schema an agent reads, and `filings.find` under it.
+
+**Fifteen asserted a behaviour that already has a test elsewhere, named here beside each.**
+`test_the_timeline_route_needs_a_company` and `test_the_timeline_route_returns_every_vintage` →
+`test_the_six_tools.py::test_each_of_the_six_says_what_it_needs_when_called_with_nothing` and
+`::test_the_timeline_tool_returns_a_row_per_filing_per_date`.
+`test_what_i_hold_shows_each_filing_and_its_stages` →
+`::test_the_progress_tool_says_which_metrics_each_filing_reached`.
+`test_a_value_traces_back_to_the_filing_under_it` →
+`::test_the_trace_tool_names_the_filing_the_row_came_from`.
+`test_the_pending_route_answers_what_the_service_answers` →
+`::test_the_pending_tool_says_what_is_left_to_do`.
+`test_a_removal_preview_removes_nothing` →
+`::test_a_removal_preview_reports_a_count_and_removes_nothing`.
+`test_a_removal_takes_exactly_what_the_preview_named` → the tool test of the same name.
+`test_removing_what_this_project_does_not_hold_is_refused_by_name` →
+`::test_a_removal_of_a_filing_this_project_does_not_hold_is_refused`.
+`test_the_timeline_route_refuses_a_noteless_table_with_a_reason` and
+`test_the_trace_route_refuses_a_noteless_table_with_a_reason` →
+`::test_the_timeline_tool_refuses_a_table_that_cannot_name_its_filing` and
+`::test_the_trace_tool_carries_the_same_refusal`.
+`test_the_screen_route_refuses_a_noteless_table_with_a_reason` and
+`test_a_metric_with_both_columns_is_unaffected_on_every_route` →
+`test_starter_metric.py::test_a_screen_refuses_a_table_that_cannot_name_its_filing` and the five
+`cannot name the filing` cases beside it.
+`test_the_schedules_route_says_whether_a_clock_is_attached_here` →
+`test_filings.py::test_no_clock_is_attached_on_a_stdio_server`, which holds the sentence the route
+was quoting. `test_the_run_route_takes_a_kind_and_a_list_of_documents` →
+`test_scoped_pass.py::test_an_unknown_kind_is_refused_by_name`; the other half of it checked that a
+JSON body's `documents` was a list, which was the route parsing its own body and is now the tool
+schema's job. `test_a_pass_over_nothing_pending_is_reported_as_such_over_http` →
+`test_scoped_pass.py::test_a_pass_with_nothing_pending_runs_nothing_at_all`, which asserts the same
+`note: nothing was pending`.
+
+**Nine were two-door equivalence tests, and there is one door.** They existed to hold `/api` and
+`/mcp` to the same answer, which is not a property a single surface can have.
+`test_without_the_app_flag_there_are_no_pages` and `test_an_unknown_route_is_a_404_not_the_page` are
+replaced by `test_mcp_http.py::test_nothing_outside_mcp_answers`, which is stronger than either: it
+asks for the shell, two assets and five `/api` paths plus a POST and a DELETE, and wants 404 on all
+of them. `test_health_says_what_this_scope_can_do` and
+`test_a_write_below_its_tools_scope_is_refused` were `/api/health`'s `can` map and its 403 mirror of
+a tool's scope; the scope itself is pinned at startup and held by
+`test_mcp_http.py::test_the_scope_is_the_servers_and_not_the_callers` and
+`test_the_surface.py::test_the_scopes_nest_and_none_of_them_is_empty`.
+`test_the_find_route_takes_several_forms_comma_separated` was the route splitting one query string
+into a list, which a tool argument does not need.
+`test_a_filter_saved_on_the_page_is_the_one_mcp_lists` → `test_filters.py` and
+`test_the_surface.py::test_a_screen_takes_clauses_or_a_filter_and_never_both`.
+`test_metrics_list_define_read_back_and_remove` → `test_metrics.py`.
+`test_the_table_reader_honours_as_of` → `test_mcp.py::test_sample_table_honours_as_of`; the one part
+with no other home, a table whose clock the project declares in `time_columns`, moved to
+`test_catalog.py`. `test_coverage_definitions_and_executions_answer` was three route smoke
+assertions over `screen.coverage`, `catalog.definitions` and the execution log, each covered where
+that function lives.
+
+**20 dropped as markup, 14 moved to the library, 1 moved to the tool schema, 15 replaced by a named
+test elsewhere, 9 dropped as the second door's half of an equivalence. 59.**
+
+#### One behaviour had no tool behind it
+
+**Nothing on the MCP surface sets a project's SEC contact.** `PUT /api/projects/{name}/settings` was
+the only caller of `Workspace.set_user_agent`, and the six tools T-01 added do not include it —
+`list_projects` *reports* a contact and nothing writes one. So with the pages gone the ways to set
+it are `SEC_USER_AGENT` in the environment, or a line written by hand into the project's own
+`.qanat/settings.yaml`. The function is kept with no caller rather than deleted, and
+`test_projects.py::test_setting_a_contact_never_touches_the_project_files` holds the behaviour and
+fails the moment something in `src/` starts calling it, so the note cannot go stale. **This is a
+gap, not a decision**: an agent asked to ingest for a new project cannot give EDGAR a contact
+address through any tool.
+
 ### Six capabilities that lived only behind the pages are tools
 
 **`app/api.py` said the quiet part — *"a removal has no tool yet"* — and it was true of five more.**

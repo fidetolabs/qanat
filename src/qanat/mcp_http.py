@@ -149,28 +149,28 @@ def create_app(
 ):
     """A FastAPI app carrying the doors it is asked for.
 
-    **`doors` names what gets mounted, and nothing is mounted by default but
-    `/mcp`.** `mcp` puts the tool endpoint on; `app` puts the pages and `/api`
-    on. Both is one program with two doors, which is the ordinary case for one
-    engineer. `/health` is the server answering for itself and is not a door.
+    **`doors` names what gets mounted, and `mcp` is the only one there is.**
+    There was a second -- `app`, the pages and `/api` at `/` -- and it went with
+    the pages: Qanat is reached through an agent, so nothing outside `/mcp`
+    answers. `/health` is the server answering for itself and is not a door.
 
     **`workspace` is a home folder of projects**, several of them open at once,
     each MCP session working in the one it selected. Without it this serves the
     one project at `project_path` -- or the one `state` hands over, already
     open with its scheduler -- the way every server did before there was a home.
 
-    `start_in` is the project the program was started inside: the app opens on
-    it, and an MCP session starts with it selected.
+    `start_in` is the project the program was started inside: the server holds
+    it open, and an MCP session starts with it selected.
     """
     from qanat.project import load
-    from qanat.projects import APP, Workspace
+    from qanat.projects import SERVER, Workspace
     from qanat.store import set_actor
 
-    serves_mcp, serves_app = "mcp" in doors, "app" in doors
-    if not (serves_mcp or serves_app):
-        # A programming error rather than a user's: the CLI refuses an empty
-        # `--mcp --app` pair with a message, and nothing else builds one.
-        raise ValueError("create_app needs at least one door: 'mcp' or 'app'")
+    serves_mcp = "mcp" in doors
+    if not serves_mcp:
+        # A programming error rather than a user's: the CLI refuses `qanat serve`
+        # with no door in words, and nothing else builds one.
+        raise ValueError("create_app needs at least one door: 'mcp'")
 
     rank(scope)  # fail before binding a port rather than on the first call
     offered = tools_for(scope)
@@ -192,7 +192,7 @@ def create_app(
         start_in = root.name
     pinned = workspace.pinned is not None
     if start_in and not pinned:
-        workspace.select(APP, start_in)
+        workspace.select(SERVER, start_in)
 
     # A session that goes -- closed, or forgotten after an hour idle -- stops
     # working in its project, or it would block that project's delete forever.
@@ -236,11 +236,10 @@ def create_app(
                 status_code=403,
                 content={"detail": f"request from {origin} was refused."},
             )
-        # The page shell holds no data, and a browser cannot attach a bearer
-        # header to a page load -- so it alone passes without the token, and every
-        # call it then makes to /api sends the token the person typed.
-        shell = serves_app and (request.url.path == "/" or request.url.path.startswith("/static/"))
-        if token and not shell:
+        # Every path, with no exception. The page shell used to pass without the
+        # token, because a browser cannot attach a bearer header to a page load;
+        # there is no page shell now, and a caller here is a program that can.
+        if token:
             sent = request.headers.get("authorization", "")
             prefix, _, value = sent.partition(" ")
             # Constant time, because a token that can be guessed one character at
@@ -334,7 +333,7 @@ def create_app(
     async def health():  # type: ignore[no-untyped-def]
         """Enough to tell a load balancer the store is still open."""
         return {
-            "project": workspace.selected(APP),
+            "project": workspace.selected(SERVER),
             "home": str(workspace.home) if workspace.home else None,
             "scope": scope,
             "tools": len(offered),
@@ -343,18 +342,10 @@ def create_app(
         }
 
     if serves_mcp:
-        # The tool endpoint. A router rather than routes straight on the app, so
-        # that `qanat serve --app` serves the pages with *nothing* at `/mcp` --
-        # a person who wanted a browser did not ask for a tool endpoint on their
-        # port.
+        # The tool endpoint, on a router rather than straight on the app: the
+        # door is still a flag, so a server built without it carries nothing at
+        # `/mcp` rather than answering there by construction.
         app.include_router(mcp_door)
-
-    if serves_app:
-        # The pages and their API, over the same projects and the same locks. A
-        # second door onto the service layer, not onto `/mcp`.
-        from qanat.app import mount
-
-        mount(app, workspace, scope)
 
     pinned_open = workspace.open(workspace.pinned.name) if pinned else None
     app.state.qanat_session = pinned_open.session if pinned_open else None
@@ -436,8 +427,6 @@ def serve_http(
     if "mcp" in doors:
         where.append(f"http://{host}:{port}/mcp · scope {scope} · "
                      f"{len(tools_for(scope))} of {len(TOOLS)} tools")
-    if "app" in doors:
-        where.append(f"pages at http://{host}:{port}/")
     print(
         f"qanat serve: {name} · " + " · ".join(where)
         + ("" if token else " · no token (loopback only)"),

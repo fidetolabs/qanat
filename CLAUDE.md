@@ -30,13 +30,15 @@ no port, and a clock cannot live in it. **The verb names the program and a flag
 only ever adds a door**, never subtracts, so each arrangement has one spelling:
 
     qanat mcp                      stdio, the agent's child
-    qanat serve --mcp              /mcp only
-    qanat serve --app              the pages only, nothing at /mcp
-    qanat serve --mcp --app        both, one program
+    qanat serve --mcp              /mcp over HTTP
+    qanat serve --mcp --schedule   /mcp and the clock, one program
     qanat schedule                 the clock alone, no port
 
-**Doors are free and programs are not.** Two doors in one process share a store
-and one lock; two `qanat serve` on one project is the thing that breaks.
+**There was a second door and it is gone.** `--app` served pages and a JSON API
+at `/` for a person with a browser; Qanat is reached through an agent, so the
+flag is unrecognised rather than inverted and nothing outside `/mcp` answers.
+**One writer, whatever is in the process.** The clock shares the store and its
+lock; two `qanat serve` on one project is the thing that breaks.
 
 `CONTRIBUTING.md` has setup, the architecture table and how to add a connector. Read it instead of
 reading `src/` — it is two dozen modules and you need two of them.

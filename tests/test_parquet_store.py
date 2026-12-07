@@ -496,12 +496,12 @@ def test_the_note_says_who_holds_the_store(tmp_path: Path):
     corpus = tmp_path / "corpus"
     s = Store(str(corpus))
     try:
-        s.take_writer_lock(serving="http://127.0.0.1:8421", doors=["mcp", "app"],
+        s.take_writer_lock(serving="http://127.0.0.1:8421", doors=["mcp", "schedule"],
                            project="demo")
         note = json.loads((corpus / Store.LOCK_FILE).read_text())
         assert note["pid"] == os.getpid()
         assert note["serving"] == "http://127.0.0.1:8421"
-        assert note["doors"] == ["mcp", "app"]
+        assert note["doors"] == ["mcp", "schedule"]
         assert note["project"] == "demo"
         assert note["started_at"].endswith("Z")
     finally:
@@ -529,10 +529,10 @@ def test_a_stale_note_is_replaced_without_a_word(tmp_path: Path):
 
     s = Store(str(corpus))
     try:
-        s.take_writer_lock(serving="http://127.0.0.1:8421", doors=["app"])
+        s.take_writer_lock(serving="http://127.0.0.1:8421", doors=["mcp"])
         note = json.loads((corpus / Store.LOCK_FILE).read_text())
         assert note["pid"] == os.getpid()
-        assert note["doors"] == ["app"]
+        assert note["doors"] == ["mcp"]
     finally:
         s.close()
 
@@ -588,7 +588,7 @@ def test_the_refusal_names_the_holder_and_not_only_the_file(tmp_path: Path):
         second = Store(str(corpus))
         try:
             with pytest.raises(StoreBusy) as caught:
-                second.take_writer_lock(serving="http://127.0.0.1:8422", doors=["app"])
+                second.take_writer_lock(serving="http://127.0.0.1:8422", doors=["mcp"])
             said = str(caught.value)
             assert f"pid {proc.pid}" in said
             assert "http://127.0.0.1:8421" in said

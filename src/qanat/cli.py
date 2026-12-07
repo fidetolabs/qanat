@@ -3,7 +3,7 @@
     qanat init [dir]     scaffold a project that runs green with no keys
     qanat check          hold the pipeline against the stage contract
     qanat mcp            serve this project to an agent, over stdio
-    qanat serve          the HTTP server: --mcp, --app, --schedule
+    qanat serve          the HTTP server: --mcp, --schedule
     qanat schedule       run the clock, and serve nothing
 
 **This is reached by an agent, so most of what was here was the wrong door.**
@@ -53,20 +53,23 @@ pages was still called `mcp`, and `/mcp` was on the port whether the person
 wanted it or not -- there was no flag to take it off.
 
     qanat mcp                      stdio. The agent's child process
-    qanat serve --mcp              /mcp only
-    qanat serve --app              the pages only, nothing at /mcp
-    qanat serve --mcp --app        both, one program
-    qanat serve --app --schedule   the pages and the clock
+    qanat serve --mcp              /mcp over HTTP
+    qanat serve --mcp --schedule   /mcp and the clock, one program
     qanat schedule                 the clock alone, no port
 
-**The verb names the program, and a flag only ever adds a door.** Never
-subtracts: there is no `--no-mcp` and no `qanat app`, so each arrangement has
-exactly one spelling and no two spellings can disagree. **`qanat serve` with no
-door is refused** -- serving nothing is not a default.
+**`--app` is gone, and it is not inverted.** It served pages and a JSON API at
+`/` for a person with a browser, and there is no such person: Qanat is reached
+through an agent. So there is no `--no-app` and no `qanat app` -- the flag is
+unrecognised, and `/mcp` is the only thing this server answers on.
 
-**Doors are free and programs are not.** The store takes one writer, so two
-`qanat serve` on one project is the thing that breaks; two doors in one process
-share a store and a lock, and cannot.
+**The verb names the program, and a flag only ever adds a door.** Never
+subtracts: there is no `--no-mcp`, so each arrangement has exactly one spelling
+and no two spellings can disagree. **`qanat serve` with no door is refused** --
+serving nothing is not a default.
+
+**One door and one writer.** The store takes one writer, so two `qanat serve` on
+one project is the thing that breaks; the clock in the same process shares that
+store and its lock, and cannot.
 """
 
 from __future__ import annotations
@@ -173,7 +176,7 @@ def cmd_init(args) -> int:
         print("  qanat check                # hold it against the contract")
         print("  qanat schedule --run-now   # fetch and parse, then keep a clock")
         print("  qanat mcp                  # hand it to an agent")
-        print("  qanat serve --app          # or open it in a browser\n")
+        print("  qanat serve --mcp          # or over HTTP, for an agent elsewhere\n")
         return 0
 
     print(f"\n{c('fetching and parsing', D)}")
@@ -355,7 +358,7 @@ def cmd_mcp(args) -> int:
     if getattr(args, "http", False):
         print("qanat mcp: --http is gone. `qanat mcp` is the stdio server -- your "
               "client's child, with no port. The HTTP server is its own verb now: "
-              "`qanat serve --mcp`, or `qanat serve --mcp --app` to add the pages.",
+              "`qanat serve --mcp`.",
               file=sys.stderr)
         return 2
 
@@ -373,20 +376,21 @@ def cmd_mcp(args) -> int:
 
 # ----------------------------------------------------------------------- serve
 def cmd_serve(args) -> int:
-    """The HTTP server, carrying the doors the flags name.
+    """The HTTP server, carrying the door the flag names.
 
-    **The verb is the program and the flags are its doors.** `--mcp` is the tool
-    endpoint for an agent or for hosted Margiana; `--app` is the pages and `/api`
-    for the person running this Qanat; `--schedule` puts the clock in this
-    process too. Neither door calls the other, and both reach the store through
-    one lock, so **two doors here are not two writers** -- two of *these
-    processes* on one project would be.
+    **The verb is the program and the flag is its door.** `--mcp` is the tool
+    endpoint for an agent or for hosted Margiana, and it is the only door there
+    is -- `--app`, the pages and `/api`, went with the pages. `--schedule` puts
+    the clock in this process too; it shares the store and its one lock, so
+    **the clock here is not a second writer** -- two of *these processes* on one
+    project would be.
     """
-    doors = tuple(d for d, on in (("mcp", args.mcp), ("app", args.app)) if on)
+    doors = ("mcp",) if args.mcp else ()
     if not doors:
-        print("qanat serve: name at least one door. `--mcp` for the tool endpoint, "
-              "`--app` for the pages, or both for one process serving both. Serving "
-              "nothing is not a default.", file=sys.stderr)
+        print("qanat serve: name the door. `--mcp` serves the tool endpoint at /mcp, "
+              "which is what an agent reaches Qanat through; add `--schedule` to run the "
+              "clock in the same process. Serving nothing is not a default.",
+              file=sys.stderr)
         return 2
 
     from qanat.mcp_http import serve_http
@@ -471,14 +475,34 @@ def _ready(args, opened) -> bool:
 
 
 # ------------------------------------------------------------------------ main
+class _Doors(argparse.ArgumentParser):
+    """Argparse's own refusal, and one sentence for the door that went.
+
+    **`--app` is unrecognised, not inverted** -- so it dies here, where argparse
+    dies, rather than being kept as a hidden flag that answers. What argparse
+    says on its own is `unrecognized arguments: --app`, which leaves somebody
+    typing it out of habit to guess what is left. So the refusal names the doors
+    there are, and the exit code is still argparse's 2.
+    """
+
+    def error(self, message: str) -> None:  # type: ignore[override]
+        if "--app" in message:
+            message += ("\n`--app` is gone with the pages -- Qanat is reached through an "
+                        "agent over MCP, and nothing outside /mcp answers. The doors on "
+                        "`qanat serve` are `--mcp` and `--schedule`.")
+        super().error(message)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(
+    # `_Doors` on the top parser as well as the subparsers: an unrecognised
+    # argument is reported by the *outer* parser, which is where `--app` lands.
+    p = _Doors(
         prog="qanat",
         description="A data platform for processing metrics from filings. It reads company filings, computes the metrics you define, and answers as of any past date. Delivered as an MCP server.",
     )
     p.add_argument("--version", action="version", version=f"qanat {__version__}")
     p.add_argument("-p", "--project", help="path to qanat.yaml (default: found by walking up)")
-    sub = p.add_subparsers(dest="command", required=True)
+    sub = p.add_subparsers(dest="command", required=True, parser_class=_Doors)
 
     i = sub.add_parser("init", help="scaffold a project")
     i.add_argument("--store",
@@ -507,13 +531,10 @@ def build_parser() -> argparse.ArgumentParser:
     mc.add_argument("--read-only", action="store_true", help=argparse.SUPPRESS)
     mc.set_defaults(func=cmd_mcp)
 
-    sv = sub.add_parser("serve", help="the HTTP server: --mcp, --app, --schedule")
+    sv = sub.add_parser("serve", help="the HTTP server: --mcp, --schedule")
     sv.add_argument("--mcp", action="store_true",
                     help="serve the tool endpoint at /mcp, for an agent or a hosted "
                          "client that is not on this machine")
-    sv.add_argument("--app", action="store_true",
-                    help="serve the pages and their API at /, for the person running "
-                         "this Qanat. Writes follow --scope like the tools")
     sv.add_argument("--schedule", action="store_true",
                     help="also run the clock in this process. Without it nothing here "
                          "reads a cron line")
