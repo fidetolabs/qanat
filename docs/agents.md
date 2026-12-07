@@ -253,14 +253,12 @@ child process, and the client is somewhere else entirely.
 
 **So the HTTP server is its own verb.** It used to be `qanat mcp --http`, and that name stopped
 describing the program: over stdio there is no port and no clock, with `--http` there was both, and
-**a flag that changes what the program is belongs in the verb.** `--mcp` and `--app` then name the
-doors it carries, and a person who only wants the pages no longer opens a tool endpoint on their
-port.
+**a flag that changes what the program is belongs in the verb.** `--mcp` names the door it carries,
+and `--schedule` the clock beside it.
 
 ```bash
 qanat serve --mcp --port 8421 --scope research --token "$QANAT_MCP_TOKEN"
 qanat serve --mcp --schedule --port 8421 --token "$QANAT_MCP_TOKEN"   # plus the clock
-qanat serve --app --scope research                                    # the pages, no /mcp
 qanat schedule --run-now                                              # the clock, serving nothing
 ```
 

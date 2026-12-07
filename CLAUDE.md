@@ -12,7 +12,7 @@ and is not coming back. The SEC corpus is the first dataset, not the subject.
 ## Run these
 
 ```sh
-uv run pytest -q -n auto --dist loadgroup      # the suite
+uv run --extra dev pytest -q -n auto --dist loadgroup      # the suite
 uv run ruff check src tests audit              # audit too, not just src tests
 uv run pytest audit/batteries -m audit         # opt-in: slow, and one battery calls a live API
 ```
@@ -34,9 +34,12 @@ only ever adds a door**, never subtracts, so each arrangement has one spelling:
     qanat serve --mcp --schedule   /mcp and the clock, one program
     qanat schedule                 the clock alone, no port
 
-**There was a second door and it is gone.** `--app` served pages and a JSON API
-at `/` for a person with a browser; Qanat is reached through an agent, so the
-flag is unrecognised rather than inverted and nothing outside `/mcp` answers.
+**There was a second door and it is gone.** `--app` served a human-facing
+surface of its own at `/`; Qanat is reached through an agent, so the flag is
+unrecognised rather than inverted and nothing outside `/mcp` answers. What it
+held is on the tool surface: `read_metric_timeline`, `trace_metric_value`,
+`list_filing_progress`, `list_pending_work`, `preview_filing_removal` and
+`remove_filing`.
 **One writer, whatever is in the process.** The clock shares the store and its
 lock; two `qanat serve` on one project is the thing that breaks.
 
@@ -83,8 +86,7 @@ stays true.** The table is the contract; the test is the enforcement.
 | **No SEC request goes out without a contact.** Refused before the request, not after. | `test_a_missing_contact_is_refused_before_any_request` · `test_sec.py` |
 | **A split is kept as an event, not only as an adjustment.** A split made every old price wrong once already — see 0.7.0. | `test_a_split_is_kept_as_an_event_not_only_as_an_adjustment` · `test_sec.py` |
 | **The HTTP surface checks Host and token.** | `test_a_host_we_do_not_answer_to_is_refused` · `test_a_token_is_required_when_one_is_set` · `test_mcp_http.py` |
-| **The app door holds no logic and no SQL.** A route calls one service function; a page needing an answer no function gives gets that function in the service layer first. It never calls `/mcp`, and `/mcp` never calls it. | `test_the_app_layer_holds_no_sql` · `test_app.py` |
-| **An app write follows the scope like the tool doing the same write.** A server started at `research` serves pages that read and refuses the ones that write. Only the page shell passes without the token. | `test_a_write_below_its_tools_scope_is_refused` · `test_the_page_shell_passes_without_the_token_and_the_api_does_not` · `test_app.py` |
+| **Nothing outside `/mcp` answers.** There is one door. The shell, the assets and every `/api` path are 404, and the token is required on every path when one is set — there is no page shell to exempt. | `test_nothing_outside_mcp_answers` · `test_the_scope_is_the_servers_and_not_the_callers` · `test_mcp_http.py` |
 
 **A rule with no test does not belong in this table.** Counts, module lists and "currently uses X"
 rot on the next commit; put them in `CONTRIBUTING.md` or nowhere.
