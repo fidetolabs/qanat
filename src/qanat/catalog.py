@@ -10,6 +10,7 @@ the logic lives here and both doors call it.
 
 from __future__ import annotations
 
+import contextlib
 import json
 from typing import Any
 
@@ -504,7 +505,9 @@ def timeline(store: Store, project: Project, mid: str,
 
     known_docs = _filing_rows(store, project, sorted(covers))
     out["filings"] = [
-        {"document": doc, **known_docs.get(doc, {"form": None, "filed": None}),
+        {"document": doc,
+         "form": known_docs.get(doc, {}).get("form"),
+         "filed": known_docs.get(doc, {}).get("filed"),
          "covers": sorted(set(dates))}
         for doc, dates in sorted(covers.items(),
                                  key=lambda kv: known_docs.get(kv[0], {}).get("filed") or "")
@@ -523,7 +526,7 @@ def timeline(store: Store, project: Project, mid: str,
 
 def _filing_rows(store: Store, project: Project,
                  documents: list[str]) -> dict[str, dict[str, Any]]:
-    """Form and filing day for each document named, from the corpus."""
+    """Form, filing day and period for each document named, from the corpus."""
     if not documents:
         return {}
     try:
@@ -534,13 +537,18 @@ def _filing_rows(store: Store, project: Project,
         return {}
     form = ("CAST(doc_type AS VARCHAR)" if _column(store, docs, "doc_type")
             else "CAST(NULL AS VARCHAR)")
+    period = ("CAST(period_end AS VARCHAR)" if _column(store, docs, "period_end")
+              else "CAST(NULL AS VARCHAR)")
     marks = ", ".join("?" for _ in documents)
     got = store.query(
         f"SELECT CAST(id AS VARCHAR) AS id, {form} AS form, "
-        f"CAST(published_at AS VARCHAR) AS filed FROM {store.readable(docs)} "
+        f"CAST(published_at AS VARCHAR) AS filed, {period} AS period_end "
+        f"FROM {store.readable(docs)} "
         f"WHERE CAST(id AS VARCHAR) IN ({marks})", documents)
     return {str(r.id): {"form": None if not r.form else str(r.form),
-                        "filed": None if not r.filed else str(r.filed)[:10]}
+                        "filed": None if not r.filed else str(r.filed)[:10],
+                        "period_end": (None if not r.period_end
+                                       else str(r.period_end)[:10])}
             for r in got.itertuples()}
 
 
@@ -550,39 +558,62 @@ def executions(store: Store, limit: int = 30) -> dict[str, Any]:
 
 
 def trace_value(store: Store, project: Project, mid: str, filer: str,
-                as_of: str) -> dict[str, Any]:
+                as_of: str, version: str | None = None) -> dict[str, Any]:
     """One metric, one company, one date: the value, what it was computed from,
-    and the tagged facts of the filing it rests on.
+    and the tagged facts of the filing it came from.
 
     Read top to bottom it is the chain a person checks a number by: the value a
-    screen would see, the tables feeding the metric, and the facts of the last
-    filing at or before the date. The value is `metric_values`' -- the same read a
-    screen makes -- so this cannot show a number a screen would not.
+    screen would see, the tables feeding the metric, and the facts of the filing
+    that value rests on. The row is `metric_rows`' -- the same read a screen
+    makes -- so this cannot show a number a screen would not.
+
+    **The filing is the one the row names, not the last one before the date.**
+    That used to be a guess, and with every vintage kept it was the wrong guess:
+    a screen as of a date before a restatement was public answers from the older
+    filing, while *the last filing at or before the date* could name a filing
+    that had nothing to do with the number. The row carries `document`, so the
+    answer is read.
+
+    A row whose `document` is not a filing this corpus holds -- a vendor series
+    naming its batch -- has no filing to show, and saying so is better than
+    showing one it did not come from.
     """
-    from qanat.reading import read_company, read_facts, resolve_filer
-    from qanat.screen import metric_values
+    from qanat.reading import read_facts, resolve_filer
+    from qanat.screen import metric_rows
 
     if mid not in project.metric_ids():
         raise CatalogError(f"no metric called '{mid}'. This project has: "
                            f"{', '.join(project.metric_ids()) or '(none defined)'}")
     who = resolve_filer(store, project, filer)
     ids = {str(x) for x in (who.get("cik"), who.get("ticker")) if x}
-    vals = metric_values(store, project, mid, as_of)
-    mine = vals[vals["subject"].astype(str).isin(ids)]
-    value = None if mine.empty else mine["value"].iloc[0]
+    rows = metric_rows(store, project, mid, as_of, version)
+    mine = rows[rows["subject"].astype(str).isin(ids)]
+    row = None if mine.empty else mine.iloc[0]
+    value = None if row is None else row["value"]
     lineage = trace(project, project.metric_ref(mid))
 
+    document = None if row is None else (row.get("document") or None)
     filing = None
     facts: dict[str, Any] = {"facts": []}
-    held = read_company(store, project, filer, to=as_of, limit=1, concepts=0)
-    if held["filings"]:
-        filing = {k: held["filings"][0][k] for k in ("document", "form", "filed",
-                                                     "period_end")}
-        facts = read_facts(store, project, filing["document"], limit=50)
-    return {"metric": mid, "filer": who, "as_of": as_of,
-            "value": None if value is None else float(value),
-            "computed_from": lineage["upstream"], "filing": filing,
-            "facts": facts}
+    if document:
+        held = _filing_rows(store, project, [document]).get(document)
+        if held is not None:
+            filing = {"document": document, **held}
+        with contextlib.suppress(Exception):
+            facts = read_facts(store, project, document, limit=50)
+    out = {"metric": mid, "filer": who, "as_of": as_of,
+           "value": None if value is None else float(value),
+           "computed_from": lineage["upstream"], "filing": filing,
+           "facts": facts}
+    if row is not None:
+        # The two days the row carries, so a reader can see *why* this vintage
+        # and not a later one: `date` is what the number is about and `known` is
+        # the day it became public, which is never after the as-of date.
+        out["date"] = row.get("date")
+        out["known"] = row.get("known")
+    if version:
+        out["version"] = version
+    return out
 
 
 def script(project: Project, root: Any, did: str) -> dict[str, Any]:

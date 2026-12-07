@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### A trace names the filing its row came from, not the nearest one
+
+**`trace_value` picked the last filing at or before the date**, which was the best rule available
+while nothing recorded where a value came from. A row names its filing now, so the answer is read —
+and the old rule was not merely approximate: on a corpus with a 10-Q between two 10-Ks, a value
+computed from the 10-K was traced to the 10-Q, which reports no full year and contributed nothing.
+The tagged facts shown under a value are that filing's too, so the chain a person checks a number
+by no longer changes filing halfway down.
+
+The read behind it is `metric_rows` — the same bounded read `metric_values` makes, carrying the
+row's `date`, `document` and `known` — so a screen and a trace cannot disagree about which vintage
+a date resolves to. A trace reports those two days beside the value, and the page says *the filing
+it came from*. `GET /api/metrics/{id}/trace` takes an optional `version`, so a pinned read can be
+traced on both axes: the formula that answered and the day it was asked about.
+
+**A pinned version is still a read as of a date.** Pinning names the digest that produced a row and
+says nothing about which filing was public; the `known` bound applies either way, and a pinned
+screen at a date before the filing existed returns nothing rather than a number.
+
+**A screen as of a past date, measured.** On a project where a 10-K/A restates FY2025 from 0.25 to
+0.275 on 2026-11-20: a screen at 2026-01-01 answers 0.25 and at 2026-12-01 answers 0.275, the same
+two answers whichever order the passes ran in, and the trace names `A25` then `A25A`. Ten tests
+fail if the `known` bound is removed and the write-order one fails if the tie inside a date stops
+breaking on `known`.
+
 ### The Metrics page draws a company's history, one line per filing
 
 **A metric is a series and the page could not show one.** It could define a formula and trace a
@@ -17,8 +42,6 @@ The chart is inline SVG — the page is plain JS with nothing to compile and tha
 a chart. One line per filing, so a restatement is two lines crossing a date, with that date marked;
 under it, a row per filing with the dates it covers and the disagreements picked out. The company
 is in the route, so a reload and a shared link land on the same chart.
-
-`trace_value` and the version-pinned read are still the old shape; that is the rest of T-02.
 
 ### `date` is the year a number is about, and `known` is the filing date
 

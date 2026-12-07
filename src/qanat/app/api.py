@@ -482,8 +482,10 @@ def mount(app: FastAPI, workspace: Any, scope: str) -> None:
         as_of = q(request, "as_of")
         if not company or not as_of:
             return _json({"detail": "a trace needs a company and an as_of date"}, 400)
+        pinned = q(request, "version")
         return await call("metrics", lambda: trace_value(
-            s.store, s.project, mid, company, as_of))
+            s.store, s.project, mid, company, as_of,
+            None if not pinned else str(pinned)))
 
     # ---- filters and the screen -------------------------------------------------
     @app.get("/api/filters")

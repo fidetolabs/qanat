@@ -24,6 +24,9 @@ from qanat.scaffold import write_project
 from qanat.store import Store
 
 CIK = "0000320193"
+#: A second filer, for the case where one company's filing is public on the day
+#: screened and another's is not.
+OTHER = "0000789019"
 
 #: (document, published, period_start, period_end, net income, revenue)
 #:
@@ -40,9 +43,9 @@ FILINGS = [
 QUARTER = ("Q26", "2026-05-01", "2026-01-01", "2026-03-31", 30.0, 100.0)
 
 
-def facts() -> pd.DataFrame:
+def facts(filings: list[tuple] | None = None) -> pd.DataFrame:
     rows = []
-    for doc, pub, start, end, ni, rev in [*FILINGS, QUARTER]:
+    for doc, pub, start, end, ni, rev in (filings or [*FILINGS, QUARTER]):
         for concept, value in (("us-gaap:NetIncomeLoss", ni),
                                ("us-gaap:Revenues", rev)):
             rows.append({
@@ -282,3 +285,223 @@ def test_an_unknown_metric_names_what_there_is(filled):
     store, project, _r = filled
     with pytest.raises(CatalogError, match="net_margin"):
         timeline(store, project, "nosuch", CIK)
+
+
+# ---- what was known then (T-02) ----------------------------------------------
+#: **An amendment, which is the case a screen itself can show.** `A26` restates
+#: FY2025 *and* reports FY2026, so the day it becomes public the newest year a
+#: screen can see is FY2026 and the restatement is already history. A 10-K/A
+#: restates one year and reports no newer one, so the same screen, on two dates,
+#: returns two different numbers for the same fiscal year -- which is the whole
+#: of A3.
+AMENDMENT = [
+    ("A25", "2025-10-31", "2024-09-29", "2025-09-27", 100.0, 400.0),   # FY2025
+    ("A25A", "2026-11-20", "2024-09-29", "2025-09-27", 110.0, 400.0),  # RESTATED
+]
+
+AMENDED_DOCUMENTS = pd.DataFrame({
+    "id": ["A25", "A25A"],
+    "entity": [CIK] * 2,
+    "doc_type": ["10-K", "10-K/A"],
+    "published_at": pd.to_datetime(["2025-10-31", "2026-11-20"]),
+    "period_end": pd.to_datetime(["2025-09-27", "2025-09-27"]),
+    "source_keys": ['{"ticker": "AAPL", "cik": "0000320193"}'] * 2,
+})
+
+
+def a_project(root: Path):
+    """A scaffolded project with a store, nothing written."""
+    write_project(root, root.name)
+    project, got = load(root)
+    return Store(project.store_url(got)), project, got
+
+
+@pytest.fixture
+def amended(tmp_path: Path):
+    store, project, root = a_project(tmp_path / "amended")
+    store.write("raw.documents", AMENDED_DOCUMENTS.copy(), mode="replace")
+    store.write("normalized.facts", facts(AMENDMENT), mode="replace")
+    assert run_definition(store, project, root, "net_margin").ok
+    try:
+        yield store, project, root
+    finally:
+        store.close()
+
+
+def test_a_screen_as_of_a_past_date_answers_from_the_filing_public_then(amended):
+    """**A3.** FY2025 was 0.25 until the amendment restating it was filed on
+    2026-11-20. A screen at 2026-01-01 must still say 0.25 -- the restatement
+    had not been published, and reading it would be reading the future."""
+    store, project, _r = amended
+    assert screened(store, project, "2026-01-01") == [0.25], \
+        "a screen returned a figure published in November 2026"
+    assert screened(store, project, "2026-11-19") == [0.25]
+    assert screened(store, project, "2026-12-01") == [0.275], \
+        "the restatement is public now and is what a reader is given"
+
+
+def test_neither_answer_depends_on_the_order_the_passes_ran(tmp_path):
+    """**Newest write is not newest knowledge.** Run the metric over the
+    amendment's facts first and the older filing's second, which is the order a
+    backfill arrives in, and both answers are unchanged -- the tie inside a date
+    breaks on `known`, not on which pass happened to run last."""
+    store, project, root = a_project(tmp_path / "backwards")
+    try:
+        store.write("raw.documents", AMENDED_DOCUMENTS.copy(), mode="replace")
+        store.write("normalized.facts", facts([AMENDMENT[1]]), mode="replace")
+        assert run_definition(store, project, root, "net_margin").ok
+        store.write("normalized.facts", facts([AMENDMENT[0]]), mode="append",
+                    key=["document", "concept", "period_end"])
+        assert run_definition(store, project, root, "net_margin").ok
+
+        assert screened(store, project, "2026-01-01") == [0.25]
+        assert screened(store, project, "2026-12-01") == [0.275]
+        # And again, with nothing new to write.
+        assert run_definition(store, project, root, "net_margin").ok
+        assert screened(store, project, "2026-01-01") == [0.25]
+        assert screened(store, project, "2026-12-01") == [0.275]
+    finally:
+        store.close()
+
+
+def traced(store, project, as_of: str, version: str | None = None):
+    from qanat.catalog import trace_value
+    return trace_value(store, project, "net_margin", CIK, as_of, version)
+
+
+def test_a_trace_names_the_filing_its_own_row_came_from(amended):
+    """`trace_value` used to take *the last filing at or before the date*. The
+    row names the filing it came from, so the answer is read."""
+    store, project, _r = amended
+    early = traced(store, project, "2026-01-01")
+    assert round(early["value"], 4) == 0.25
+    assert early["filing"]["document"] == "A25"
+    assert early["filing"]["form"] == "10-K"
+    assert early["date"] == "2025-09-27" and early["known"] == "2025-10-31"
+    assert early["facts"]["document"] == "A25", "the facts of some other filing"
+
+    late = traced(store, project, "2026-12-01")
+    assert round(late["value"], 4) == 0.275
+    assert late["filing"]["document"] == "A25A"
+    assert late["filing"]["form"] == "10-K/A"
+    assert late["known"] == "2026-11-20"
+
+
+def test_the_traced_filing_is_not_the_nearest_one(filled):
+    """**The guess being replaced, caught in the act.** On 2026-06-01 the last
+    filing at or before the date is the 10-Q filed 2026-05-01, which reports no
+    full year and contributed no row. The value a screen sees there came from
+    `A25`, and that is what a trace must name."""
+    store, project, _r = filled
+    got = traced(store, project, "2026-06-01")
+
+    assert round(got["value"], 4) == 0.25
+    assert got["filing"]["document"] == "A25", "the nearest filing, not the row's"
+    assert got["filing"]["form"] == "10-K"
+
+
+def test_a_trace_with_no_value_names_no_filing(filled):
+    """Before anything was public there is no number, so there is no filing
+    under it. Showing one would be the guess again, with nothing to guess at."""
+    store, project, _r = filled
+    got = traced(store, project, "2025-10-01")
+
+    assert got["value"] is None and got["filing"] is None
+    assert got["facts"]["facts"] == []
+
+
+def test_a_screen_before_any_filing_says_the_subject_was_not_evaluated(tmp_path):
+    """**A subject the metric says nothing about yet is not evaluated** -- not a
+    fail, and not a number. One filer's 10-K is public on the day screened and
+    the other's is a year away, so the two verdicts sit side by side.
+
+    (A date before the *whole* corpus begins is refused outright by
+    `_check_window`, which is why this needs a second filer to screen inside the
+    window the corpus covers.)"""
+    store, project, root = a_project(tmp_path / "pair")
+    try:
+        store.write("raw.documents", pd.DataFrame({
+            "id": ["A25", "M26"],
+            "entity": [CIK, OTHER],
+            "doc_type": ["10-K", "10-K"],
+            "published_at": pd.to_datetime(["2025-10-31", "2026-11-03"]),
+            "period_end": pd.to_datetime(["2025-09-27", "2026-06-30"]),
+            "source_keys": ['{"ticker": "AAPL", "cik": "0000320193"}',
+                            '{"ticker": "MSFT", "cik": "0000789019"}'],
+        }), mode="replace")
+        mine = facts([AMENDMENT[0]])
+        theirs = facts([("M26", "2026-11-03", "2025-07-01", "2026-06-30", 50.0, 200.0)])
+        theirs["subject"] = OTHER
+        store.write("normalized.facts", pd.concat([mine, theirs], ignore_index=True),
+                    mode="replace")
+        assert run_definition(store, project, root, "net_margin").ok
+
+        from qanat.screen import run
+        out = run(store, project,
+                  clauses=[{"metric": "net_margin", "op": ">", "value": 0}],
+                  as_of="2026-01-01", companies=[CIK, OTHER])
+        rows_ = {r["subject"]: r for r in out["rows"]}
+
+        assert rows_[CIK]["evaluated"] is True and rows_[CIK]["passed"] is True
+        assert round(rows_[CIK]["values"]["net_margin"], 4) == 0.25
+        later = rows_[OTHER]
+        assert later["evaluated"] is False, "a filing from November 2026 was read"
+        assert later["passed"] is None and later["values"]["net_margin"] is None
+        assert out["counts"][0]["subjects"] == 2
+        assert out["counts"][0]["evaluated"] == 1
+        assert out["counts"][0]["dropped"] == 1
+        assert out["counts"][0]["passed"] == 1
+    finally:
+        store.close()
+
+
+def test_no_screened_read_returns_a_row_known_after_the_as_of_date(filled):
+    """**The leak battery, swept.** Every day across the corpus, for every row
+    a screened read hands back: the day it became public is on or before the
+    day being screened, and so is the day it is about."""
+    store, project, _r = filled
+    from qanat.screen import metric_rows
+
+    seen = 0
+    for day in pd.date_range("2025-01-01", "2027-06-01", freq="11D"):
+        as_of = str(day)[:10]
+        for _, r in metric_rows(store, project, "net_margin", as_of).iterrows():
+            assert r["known"] <= as_of, f"look-ahead at {as_of}: {dict(r)}"
+            assert r["date"] <= as_of, f"a year that had not closed at {as_of}"
+            seen += 1
+    assert seen > 50, "the sweep returned almost nothing and proved almost nothing"
+
+
+def test_a_pinned_version_and_a_date_give_the_same_answer_twice(amended):
+    """**The two axes compose.** `version` names the formula that answered and
+    `as_of` names the day; pinning both is reproducible, and pinning a version
+    does not lift the `known` bound -- a pinned read is still a read as of a
+    date."""
+    store, project, root = amended
+    from qanat.metrics import transform_id
+
+    digest = (store.definition_version(transform_id("net_margin")) or {})["version"]
+    assert digest
+
+    def pinned(as_of: str):
+        from qanat.screen import metric_values
+        got = metric_values(store, project, "net_margin", as_of, digest)
+        return [round(float(v), 4) for v in got["value"]]
+
+    assert pinned("2026-01-01") == [0.25]
+    assert pinned("2026-01-01") == [0.25], "the same pin and date answered twice"
+    assert pinned("2026-12-01") == [0.275]
+    # A later pass over the same formula writes the same rows, and the pinned
+    # answer does not move.
+    assert run_definition(store, project, root, "net_margin").ok
+    assert pinned("2026-01-01") == [0.25] and pinned("2026-12-01") == [0.275]
+    assert pinned("2025-10-01") == [], "a pin must not see past the known bound"
+    assert traced(store, project, "2026-01-01", digest)["filing"]["document"] == "A25"
+
+
+def test_a_pin_nobody_recorded_answers_nothing_rather_than_guessing(amended):
+    store, project, _r = amended
+    from qanat.screen import metric_values
+
+    got = metric_values(store, project, "net_margin", "2026-12-01", "nosuchdigest")
+    assert got.empty
