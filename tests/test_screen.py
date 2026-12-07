@@ -23,14 +23,30 @@ from qanat.screen import (
 )
 from qanat.store import Store
 
+
+def sourced(df: pd.DataFrame) -> pd.DataFrame:
+    """A metric table the read path will answer from.
+
+    **Every row names its filing and the day that filing became public.** A
+    table without `document` and `known` is refused rather than narrowed, so a
+    fixture that wants to be read has to carry both. `known` is `date` here: a
+    filing-dated series is the same column twice until a row is restated.
+    """
+    out = df.copy()
+    out["document"] = [f"{s}-{str(d)[:10]}"
+                       for s, d in zip(out["subject"], out["date"], strict=False)]
+    out["known"] = out["date"]
+    return out
+
+
 #: A metric's values, as the table they now are. **A screen reads a table and
 #: only a table**: the formula is a transform's business, and a value that was
 #: never written has no execution to name and so no lineage at all.
-PE = pd.DataFrame({
+PE = sourced(pd.DataFrame({
     "subject": ["A", "A", "A", "B", "B", "B"],
     "date": pd.to_datetime(["2022-01-01", "2023-01-01", "2024-01-01"] * 2),
     "value": [5.0, 8.0, 40.0, 50.0, 9.0, 3.0],
-})
+}))
 
 
 @pytest.fixture
@@ -155,11 +171,11 @@ def test_the_screen_returns_who_passed(store):
 
 
 def test_every_clause_has_to_pass(store):
-    store.write("metrics.px", pd.DataFrame({
+    store.write("metrics.px", sourced(pd.DataFrame({
         "subject": ["A", "A", "A", "B", "B", "B"],
         "date": pd.to_datetime(["2022-01-01", "2023-01-01", "2024-01-01"] * 2),
         "value": [10.0, 20.0, 30.0, 100.0, 50.0, 25.0],
-    }), mode="replace", key=["subject", "date"])
+    })), mode="replace", key=["subject", "date"])
     p = a_project(metrics=("pe", "px"))
     out = screen(store, p, parse_clauses([{"metric": "pe", "op": "<", "value": 10},
                                           {"metric": "px", "op": ">", "value": 30}]),
@@ -205,10 +221,10 @@ def test_a_metric_with_no_table_written_says_to_run_it(store):
 def test_a_subject_missing_a_metric_is_not_a_fail(store):
     """A list is a claim. A screen that silently dropped half the market has
     said something false about who passed, so the count travels with it."""
-    store.write("metrics.pe", pd.DataFrame({
+    store.write("metrics.pe", sourced(pd.DataFrame({
         "subject": ["A", "C"], "date": pd.to_datetime(["2023-01-01"] * 2),
         "value": [5.0, None],
-    }), mode="replace", key=["subject", "date"])
+    })), mode="replace", key=["subject", "date"])
     out = screen(store, a_project(), parse_clauses(
         [{"metric": "pe", "op": "<", "value": 10}]), as_of="2023-06-01")
     c = out["counts"][0]

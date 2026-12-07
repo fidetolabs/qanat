@@ -148,6 +148,43 @@ _AS_OF_IN = re.compile(r":as_of\b")
 #: past date can only be answered by the second.
 REQUIRED = ("subject", "date", "value", "document", "known")
 
+#: The two of `REQUIRED` that say where a value came from and when it became
+#: public. A table without them is readable SQL and an unanswerable question:
+#: every read in this product resolves a date, and neither date is on the row.
+SOURCE = ("document", "known")
+
+
+def unnamed_source(columns: Any) -> list[str]:
+    """Which of `SOURCE` a table does not hold, given its column names."""
+    held = {str(c).lower() for c in columns}
+    return [c for c in SOURCE if c not in held]
+
+
+def cannot_name_its_filing(ref: str, mid: str, missing: list[str],
+                           held: Any = ()) -> str:
+    """Why a read of this table is refused, and what rebuilds it.
+
+    **One sentence for every door**, because a screen, a trace and a timeline
+    are refused for the same reason and a caller that fixed one has fixed all
+    of them. `check` has refused a transform that does not declare these
+    columns since they existed; the read path used to narrow to `date` alone
+    instead, and handed out a figure from a filing that was not yet public.
+    """
+    holds = ", ".join(sorted({str(c).lower() for c in held})) or "(nothing)"
+    return (
+        f"metric '{mid}' cannot name the filing its values came from, so it cannot "
+        f"answer for a date: {ref} is missing {', '.join(missing)} and holds "
+        f"{holds}. A value whose filing is unknown may not have been public on the "
+        f"date asked for, and answering from it would hand back a number nobody "
+        f"could have known. Rebuild {ref} from a transform that carries `document` "
+        f"-- the filing the value came from -- and `CAST(as_of AS DATE) AS known` "
+        f"-- the day that filing became public -- out with subject, date and value, "
+        f"the way a scaffolded project's starter metric does. The old table has to "
+        f"go first: a keyed pass appends into the columns it already has, so the "
+        f"two new ones would be dropped on the way in. Nothing is lost -- a row "
+        f"that cannot name its filing cannot be checked"
+    )
+
 
 def script_path(mid: str) -> str:
     return f"{SCRIPT_DIR}/{mid}.sql"
@@ -514,7 +551,8 @@ def listing(project: Project, store: Store | None = None) -> list[dict[str, Any]
     return out
 
 
-__all__ = ["METRIC_KEY", "REQUIRED", "SCRIPT_DIR", "MetricError", "define",
+__all__ = ["METRIC_KEY", "REQUIRED", "SCRIPT_DIR", "SOURCE", "MetricError",
+           "cannot_name_its_filing", "define",
            "is_series", "listing", "metric_ref", "metrics_stage", "probe",
            "remove", "script_path", "tables_read", "takes_a_parameter",
-           "transform_id", "transform_sql"]
+           "transform_id", "transform_sql", "unnamed_source"]

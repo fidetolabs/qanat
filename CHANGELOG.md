@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+### A metric table that cannot name its filing is refused, not narrowed
+
+**`check` has refused a transform that does not declare `document` and `known` since the columns
+existed. The read path did not.** `metric_rows` guarded with `if "known" in held:` and, when the
+column was absent, quietly fell back to filtering on `date` alone — so a metric table written
+before those columns existed, or by a transform that side-stepped `check`, answered a screen as if
+every value had always been public. Measured: a table holding `subject · date · value` with
+net margin 0.25 for FY2025 answered a read as of 2025-10-01 with 0.25, from a 10-K filed on the
+31st. That is the one failure the as-of read exists to prevent, and it was reachable through the
+screen, the trace and the MCP surface alike.
+
+The read refuses now, and the refusal names the metric table, the column that is missing, and what
+rebuilds it: a transform carrying `document` and `CAST(as_of AS DATE) AS known` out with the value,
+the pattern the scaffolded starter metric already uses. **No fallback and no *source unknown*
+label** — a row that cannot name its filing cannot be checked, so there is nothing to show with a
+caveat on it. The same sentence comes back from every door, because a caller who has fixed one read
+has fixed all of them. The Metrics page timeline refuses for the same reason rather than drawing a
+chart whose every filing is blank, and the HTTP and MCP surfaces carry the refusal as an error with
+the reason on it rather than a 500 or an empty list of points.
+
+**The cost is a breaking read, and it was measured before the choice was made**: on one project, six
+metric tables and 4,719 rows, not one carrying either column. Those tables become unreadable until
+they are rebuilt. Re-ingesting the filings does not do it — the tables are computed by that
+project's own SQL, which selects only `subject, date, value`, so the SQL has to carry both columns
+out. **And the old table has to go before the pass runs**: a keyed metric transform writes
+`append`, and an append into a three-column table drops the two new columns on the way in, leaving
+the table narrow and still refused. The refusal says so rather than leaving it to be discovered.
+
+**What was deliberately left narrow.** `progress` and `pending` report a metric with no `document`
+as reached by no filing, so every filing shows as still owing it. That answers *what is left to
+do*, not *what is a value worth*, and it is true: the table has to be rebuilt before it can be read
+at all. `removal` still falls back to `(subject, date)` for a table with no `document` and
+over-reports what it would take, which is the safe direction and is on the record separately.
+
 ### A trace names the filing its row came from, not the nearest one
 
 **`trace_value` picked the last filing at or before the date**, which was the best rule available

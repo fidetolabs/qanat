@@ -319,9 +319,17 @@ VOL_SQL = """\
 -- subject per date that a clause can compare. Both are the operator's
 -- judgement, which is why they are not in `normalized` -- the difference is
 -- shape, and only the metric's shape is screenable.
-SELECT symbol             AS subject,
+--
+-- **Both source columns travel with the value**, because a metric table that
+-- cannot name the filing a number came from is refused on every read. A price
+-- series has no filing, so it names the batch it was computed from and `known`
+-- is the day itself -- the same column twice, which is the shape until a row
+-- can be restated.
+SELECT symbol              AS subject,
        CAST(as_of AS DATE) AS date,
-       vol_annual         AS value
+       vol_annual          AS value,
+       'features.risk'     AS document,
+       CAST(as_of AS DATE) AS known
 FROM features__risk
 WHERE vol_annual IS NOT NULL
 """

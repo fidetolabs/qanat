@@ -692,6 +692,66 @@ def test_a_removal_does_not_touch_the_project_files(app, tmp_path):
     assert (jobs.read_bytes() if jobs.is_file() else None) == before
 
 
+# ------------------------------- a noteless metric table on the HTTP surface (A6)
+def thin_the_metric(app, ref: str = "metrics.roe") -> None:
+    """Rewrite one metric table as a pre-timeline one: no `document`, no `known`.
+
+    Written through the session's own store, so the pages read exactly what a
+    project built before those columns existed would hand them.
+    """
+    s = app.app.state.qanat_session
+    got = s.store.read(ref)[["subject", "date", "value"]].copy()
+    s.store.write(ref, got, mode="replace", key=["subject", "date"])
+
+
+def test_the_timeline_route_refuses_a_noteless_table_with_a_reason(app):
+    """**Not a 500 and not an empty chart.** A page that got `points: []` would
+    draw \"this company has no history\", which is a different claim."""
+    thin_the_metric(app)
+    r = app.get(f"/api/metrics/roe/timeline?filer={CIK}")
+    assert r.status_code == 400, r.text
+    said = r.json()["detail"]
+    assert "metrics.roe" in said and "missing document, known" in said
+    assert "CAST(as_of AS DATE) AS known" in said
+
+
+def test_the_screen_route_refuses_a_noteless_table_with_a_reason(app):
+    thin_the_metric(app)
+    r = app.post("/api/screen", json={"clauses": [{"metric": "roe", "op": "lt",
+                                                   "value": 100}],
+                                      "as_of": "2025-06-01"})
+    assert r.status_code == 400, r.text
+    assert "cannot name the filing" in r.json()["detail"]
+
+
+def test_the_trace_route_refuses_a_noteless_table_with_a_reason(app):
+    thin_the_metric(app)
+    r = app.get(f"/api/metrics/roe/trace?company={CIK}&as_of=2025-06-01")
+    assert r.status_code == 400, r.text
+    assert "cannot name the filing" in r.json()["detail"]
+
+
+def test_a_metric_with_both_columns_is_unaffected_on_every_route(app):
+    """`metrics.pe` carries `document` and `known`, and nothing about it moved."""
+    thin_the_metric(app)
+    assert app.get(f"/api/metrics/pe/timeline?filer={CIK}").status_code == 200
+    assert app.get(f"/api/metrics/pe/trace?company={CIK}&as_of=2025-11-02"
+                   ).status_code == 200
+    r = app.post("/api/screen", json={"clauses": [{"metric": "pe", "op": "lt",
+                                                   "value": 100}],
+                                      "as_of": "2025-11-02"})
+    assert r.status_code == 200 and r.json()["rows"]
+
+
+def test_the_metrics_list_still_answers_when_one_table_is_noteless(app):
+    """The Metrics page lists before it draws. A metric that cannot be read is
+    still a metric this project has, and hiding it would hide the problem."""
+    thin_the_metric(app)
+    r = app.get("/api/metrics")
+    assert r.status_code == 200
+    assert {m["id"] for m in r.json()["metrics"]} == {"pe", "roe"}
+
+
 # ---------------------------------------------- the metric timeline (T-03, T-04)
 def test_the_timeline_route_needs_a_company(app):
     r = app.get("/api/metrics/pe/timeline")

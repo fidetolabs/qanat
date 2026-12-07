@@ -505,3 +505,142 @@ def test_a_pin_nobody_recorded_answers_nothing_rather_than_guessing(amended):
 
     got = metric_values(store, project, "net_margin", "2026-12-01", "nosuchdigest")
     assert got.empty
+
+
+# ---- a table that cannot name its filing is refused, not narrowed (A6) -------
+#: A metric table written the way one was before the source columns existed:
+#: `subject · date · value` and no way to say which filing any of it came from.
+#: Measured on a real project, every one of its six metric tables held exactly
+#: this and nothing else.
+def thin(store, keep: tuple[str, ...] = ("subject", "date", "value")) -> None:
+    """Rewrite `metrics.net_margin` holding only `keep`. **Replaces it whole**,
+    so the columns are gone from the table rather than left null."""
+    got = store.read("metrics.net_margin")[list(keep)].copy()
+    store.write("metrics.net_margin", got, mode="replace", key=["subject", "date"])
+
+
+def test_a_screen_refuses_a_table_that_cannot_name_its_filing(filled):
+    """**The defect this exists to close.** The read used to drop the `known`
+    bound when the column was absent, so a screen at 2025-10-01 answered 0.25
+    from a 10-K filed on the 31st -- a number nobody could have known.
+    """
+    from qanat.screen import ScreenError, metric_values
+
+    store, project, _r = filled
+    thin(store)
+    with pytest.raises(ScreenError) as e:
+        metric_values(store, project, "net_margin", "2025-10-01")
+
+    said = str(e.value)
+    assert "metrics.net_margin" in said, "the refusal names the table"
+    assert "missing document, known" in said, "the refusal names the columns"
+    assert "CAST(as_of AS DATE) AS known" in said, "and what rebuilds it"
+    assert "The old table has to go first" in said, "and the awkward half of it"
+    assert "source unknown" not in said, "the ruling was refuse, with no label"
+
+
+def test_the_refusal_names_only_the_column_that_is_missing(filled):
+    """A table carrying `document` and not `known` is told about `known`. A
+    refusal that listed both would send somebody looking for a column they
+    already have."""
+    from qanat.screen import ScreenError, metric_values
+
+    store, project, _r = filled
+    thin(store, ("subject", "date", "value", "document"))
+    with pytest.raises(ScreenError) as e:
+        metric_values(store, project, "net_margin", "2025-10-01")
+
+    said = str(e.value)
+    assert "missing known" in said
+    assert "missing document" not in said
+    assert "holds date, document, subject, value" in said
+
+
+def test_a_screen_over_a_window_refuses_rather_than_answering_the_early_dates(filled):
+    """One date refused is every date refused: a window must not come back
+    short with the dates it could read."""
+    from qanat.screen import ScreenError, parse_clauses, screen
+
+    store, project, _r = filled
+    thin(store)
+    with pytest.raises(ScreenError, match="cannot name the filing"):
+        screen(store, project,
+               parse_clauses([{"metric": "net_margin", "op": "lt", "value": 1}]),
+               frm="2025-11-01", to="2026-11-01", every="1y")
+
+
+def test_the_timeline_refuses_rather_than_drawing_blank_filings(filled):
+    """The chart is *which filing said what*. Drawn from rows that name none,
+    every point is blank and a reader reads the blanks as one filing."""
+    from qanat.catalog import CatalogError, timeline
+
+    store, project, _r = filled
+    thin(store)
+    with pytest.raises(CatalogError, match="cannot name the filing"):
+        timeline(store, project, "net_margin", CIK)
+
+
+def test_a_trace_refuses_from_a_table_that_names_no_filing(filled):
+    """`trace_value` reads `metric_rows`, so it cannot show a number a screen
+    would not -- including when the answer is a refusal."""
+    from qanat.catalog import trace_value
+    from qanat.screen import ScreenError
+
+    store, project, _r = filled
+    thin(store)
+    with pytest.raises(ScreenError, match="cannot name the filing"):
+        trace_value(store, project, "net_margin", CIK, "2026-01-01")
+
+
+def test_a_pinned_read_is_refused_too(filled):
+    """A pin names which formula answered, not which filing. It cannot stand in
+    for a column that is not there."""
+    from qanat.screen import ScreenError, metric_rows
+
+    store, project, _r = filled
+    thin(store)
+    with pytest.raises(ScreenError, match="cannot name the filing"):
+        metric_rows(store, project, "net_margin", "2026-01-01", version="whatever")
+
+
+def test_a_table_holding_both_columns_is_read_as_before(filled):
+    """**The other half of the ruling.** A proper table is untouched by any of
+    this: the screen, the timeline and the trace all still answer."""
+    from qanat.catalog import timeline, trace_value
+    from qanat.screen import metric_values
+
+    store, project, _r = filled
+    got = metric_values(store, project, "net_margin", "2026-01-01")
+    assert round(float(got.iloc[0]["value"]), 4) == 0.25
+
+    assert len(timeline(store, project, "net_margin", CIK)["points"]) == 4
+    traced = trace_value(store, project, "net_margin", CIK, "2026-01-01")
+    assert traced["filing"]["document"] == "A25"
+
+
+def test_rebuilding_the_table_makes_it_readable_again(filled):
+    """The cost of refusing, measured rather than argued.
+
+    **And the remedy is the one the refusal gives, including the awkward half.**
+    The old table has to go before the pass runs: a keyed transform writes
+    `append`, and an append into a three-column table drops the two new columns
+    on the way in -- so running the pass over the narrow table leaves it narrow
+    and still refused. The refusal says so.
+    """
+    from qanat.screen import ScreenError, metric_values
+
+    store, project, root = filled
+    thin(store)
+    with pytest.raises(ScreenError):
+        metric_values(store, project, "net_margin", "2026-01-01")
+
+    # A pass over the table as it stands does not widen it.
+    assert run_definition(store, project, root, "net_margin").ok
+    with pytest.raises(ScreenError, match="cannot name the filing"):
+        metric_values(store, project, "net_margin", "2026-01-01")
+
+    # Dropped first, the same pass rebuilds it whole and the read answers again.
+    store.drop("metrics.net_margin")
+    assert run_definition(store, project, root, "net_margin").ok
+    again = metric_values(store, project, "net_margin", "2026-01-01")
+    assert round(float(again.iloc[0]["value"]), 4) == 0.25

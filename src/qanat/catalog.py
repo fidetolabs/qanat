@@ -255,6 +255,13 @@ def _metric_documents(store: Store, project: Project) -> dict[str, set[str]]:
     a number is about rather than the day something was filed.
 
     One aggregate per metric table, never a whole table.
+
+    **A table with no `document` reports nothing reached, and that is left as
+    it is.** This answers *what is left to do*, not *what is a value worth*: a
+    table that cannot name a filing has reached none of them as far as anybody
+    can check, so every filing shows as still owing this metric -- which is
+    true, because the table has to be rebuilt before it can be read at all.
+    Refusing here would take down the whole progress page over a work list.
     """
     out: dict[str, set[str]] = {}
     for mid in project.metric_ids():
@@ -465,7 +472,13 @@ def timeline(store: Store, project: Project, mid: str,
 
     **Every vintage, unfiltered.** This is the page that exists to show that two
     filings said different things, so it must not quietly pick one.
+
+    **A metric table that names no filing is refused.** There is no timeline to
+    draw from rows that cannot say which filing they came from, and drawing one
+    anyway -- which is what selecting `NULL` for `document` and `known` did --
+    is a chart of the one thing it is for, left blank.
     """
+    from qanat.metrics import cannot_name_its_filing, unnamed_source
     from qanat.reading import resolve_filer
 
     if mid not in project.metric_ids():
@@ -479,12 +492,20 @@ def timeline(store: Store, project: Project, mid: str,
     if not ref or store.table_info(ref) is None or not ids:
         return out
 
-    has_doc = "document" in {c for c, _ in (store.table_info(ref).columns or [])}
+    # **A line per filing needs the filing named, so a table that cannot name
+    # one is refused rather than drawn with nulls.** It used to select `NULL AS
+    # doc` and `NULL AS k`, which drew a chart whose whole subject -- which
+    # filing said what, and where two of them disagree -- was blank, and left a
+    # reader to read the blanks as *one filing said all of this*.
+    columns = [c for c, _ in (store.table_info(ref).columns or [])]
+    unnamed = unnamed_source(columns)
+    if unnamed:
+        raise CatalogError(cannot_name_its_filing(ref, mid, unnamed, columns))
+
     marks = ", ".join("?" for _ in ids)
     got = store.query(
         f"SELECT CAST(date AS VARCHAR) AS d, value, "
-        f"{'CAST(document AS VARCHAR)' if has_doc else 'NULL'} AS doc, "
-        f"{'CAST(known AS VARCHAR)' if 'known' in {c for c, _ in store.table_info(ref).columns} else 'NULL'} AS k "
+        f"CAST(document AS VARCHAR) AS doc, CAST(known AS VARCHAR) AS k "
         f"FROM {store.readable(ref)} "
         f"WHERE CAST(subject AS VARCHAR) IN ({marks}) ORDER BY 1, 4", ids)
 
