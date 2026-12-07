@@ -43,9 +43,9 @@ transform_job_definitions:
   - {id: split_sections, from: [raw.documents], to: [normalized.spans],
      script: transforms/split_sections.sql}
   - {id: pe, from: [raw.prices], to: [metrics.pe], script: transforms/metrics/pe.sql,
-     key: [subject, date]}
+     key: [subject, date, document]}
   - {id: roe, from: [normalized.facts], to: [metrics.roe],
-     script: transforms/metrics/roe.sql, key: [subject, date]}
+     script: transforms/metrics/roe.sql, key: [subject, date, document]}
 """
 
 CIK = "0000320193"
@@ -59,7 +59,8 @@ def build(root: Path) -> Path:
     for name in ("parse_facts", "split_sections"):
         (root / "transforms" / f"{name}.sql").write_text("SELECT * FROM raw__documents")
     (root / "transforms" / "metrics" / "pe.sql").write_text(
-        "SELECT subject, as_of AS date, close AS value FROM raw__prices")
+        "SELECT subject, as_of AS date, close AS value, "
+        "'prices' AS document, as_of AS known FROM raw__prices")
     (root / "transforms" / "metrics" / "roe.sql").write_text(
         "SELECT document AS subject, as_of AS date, value FROM normalized__facts")
     (root / "data").mkdir()
@@ -89,14 +90,18 @@ def build(root: Path) -> Path:
         "subject": [CIK, CIK, "0000789019", "0000789019"],
         "as_of": pd.to_datetime(["2024-11-01", "2025-11-01"] * 2),
         "close": [10.0, 12.0, 40.0, 35.0]}), mode="replace")
-    s.write("metrics.pe", pd.DataFrame({
-        "subject": [CIK, CIK, "0000789019", "0000789019"],
-        "date": pd.to_datetime(["2024-11-01", "2025-11-01"] * 2),
-        "value": [28.0, 31.0, 35.0, 33.0]}), mode="replace", key=["subject", "date"])
-    s.write("metrics.roe", pd.DataFrame({
-        "subject": [CIK, CIK, "0000789019", "0000789019"],
-        "date": pd.to_datetime(["2024-11-01", "2025-11-01"] * 2),
-        "value": [1.5, 1.6, 0.35, 0.33]}), mode="replace", key=["subject", "date"])
+    # A metric row names the filing it came from, so `What I hold` can say which
+    # filings have reached it without guessing from nearby dates.
+    metric_key = ["subject", "date", "document"]
+    for ref, values in (("metrics.pe", [28.0, 31.0, 35.0, 33.0]),
+                        ("metrics.roe", [1.5, 1.6, 0.35, 0.33])):
+        s.write(ref, pd.DataFrame({
+            "subject": [CIK, CIK, "0000789019", "0000789019"],
+            "date": pd.to_datetime(["2024-11-01", "2025-11-01"] * 2),
+            "value": values,
+            "document": ["A24", "A25", "M24", "M25"],
+            "known": pd.to_datetime(["2024-11-01", "2025-11-01"] * 2)}),
+            mode="replace", key=metric_key)
     s.close()
     return root
 
@@ -360,7 +365,8 @@ def test_pending_reads_no_whole_table(app, monkeypatch):
         if "normalized__facts" in sql or "normalized__spans" in sql:
             assert "DISTINCT CAST(document" in sql, sql
         if "metrics__" in sql:
-            assert "DISTINCT" in sql and "date" in sql, sql
+            # Which filings wrote rows, not the rows themselves.
+            assert "DISTINCT CAST(document" in sql, sql
 
 
 # ---------------------------------------------------- the transform controls
@@ -537,7 +543,8 @@ def test_a_value_traces_back_to_the_filing_under_it(app):
 
 def test_metrics_list_define_read_back_and_remove(app):
     assert {m["id"] for m in app.get("/api/metrics").json()["metrics"]} == {"pe", "roe"}
-    sql = "SELECT subject, as_of AS date, close * 2 AS value FROM raw__prices"
+    sql = ("SELECT subject, as_of AS date, close * 2 AS value, "
+           "'prices' AS document, as_of AS known FROM raw__prices")
     r = app.post("/api/metrics", json={"id": "double", "sql": sql, "unit": "USD"})
     assert r.status_code == 200, r.text
     assert app.get("/api/metrics/double/formula").json()["sql"].strip() == sql
@@ -683,3 +690,172 @@ def test_a_removal_does_not_touch_the_project_files(app, tmp_path):
     app.delete(f"/api/filings/{acc}")
 
     assert (jobs.read_bytes() if jobs.is_file() else None) == before
+
+
+# ------------------------------- a noteless metric table on the HTTP surface (A6)
+def thin_the_metric(app, ref: str = "metrics.roe") -> None:
+    """Rewrite one metric table as a pre-timeline one: no `document`, no `known`.
+
+    Written through the session's own store, so the pages read exactly what a
+    project built before those columns existed would hand them.
+    """
+    s = app.app.state.qanat_session
+    got = s.store.read(ref)[["subject", "date", "value"]].copy()
+    s.store.write(ref, got, mode="replace", key=["subject", "date"])
+
+
+def test_the_timeline_route_refuses_a_noteless_table_with_a_reason(app):
+    """**Not a 500 and not an empty chart.** A page that got `points: []` would
+    draw \"this company has no history\", which is a different claim."""
+    thin_the_metric(app)
+    r = app.get(f"/api/metrics/roe/timeline?filer={CIK}")
+    assert r.status_code == 400, r.text
+    said = r.json()["detail"]
+    assert "metrics.roe" in said and "missing document, known" in said
+    assert "CAST(as_of AS DATE) AS known" in said
+
+
+def test_the_screen_route_refuses_a_noteless_table_with_a_reason(app):
+    thin_the_metric(app)
+    r = app.post("/api/screen", json={"clauses": [{"metric": "roe", "op": "lt",
+                                                   "value": 100}],
+                                      "as_of": "2025-06-01"})
+    assert r.status_code == 400, r.text
+    assert "cannot name the filing" in r.json()["detail"]
+
+
+def test_the_trace_route_refuses_a_noteless_table_with_a_reason(app):
+    thin_the_metric(app)
+    r = app.get(f"/api/metrics/roe/trace?company={CIK}&as_of=2025-06-01")
+    assert r.status_code == 400, r.text
+    assert "cannot name the filing" in r.json()["detail"]
+
+
+def test_a_metric_with_both_columns_is_unaffected_on_every_route(app):
+    """`metrics.pe` carries `document` and `known`, and nothing about it moved."""
+    thin_the_metric(app)
+    assert app.get(f"/api/metrics/pe/timeline?filer={CIK}").status_code == 200
+    assert app.get(f"/api/metrics/pe/trace?company={CIK}&as_of=2025-11-02"
+                   ).status_code == 200
+    r = app.post("/api/screen", json={"clauses": [{"metric": "pe", "op": "lt",
+                                                   "value": 100}],
+                                      "as_of": "2025-11-02"})
+    assert r.status_code == 200 and r.json()["rows"]
+
+
+def test_the_metrics_list_still_answers_when_one_table_is_noteless(app):
+    """The Metrics page lists before it draws. A metric that cannot be read is
+    still a metric this project has, and hiding it would hide the problem."""
+    thin_the_metric(app)
+    r = app.get("/api/metrics")
+    assert r.status_code == 200
+    assert {m["id"] for m in r.json()["metrics"]} == {"pe", "roe"}
+
+
+# ---------------------------------------------- the metric timeline (T-03, T-04)
+def test_the_timeline_route_needs_a_company(app):
+    r = app.get("/api/metrics/pe/timeline")
+    assert r.status_code == 400 and "filer" in r.json()["detail"]
+
+
+def test_the_timeline_route_returns_every_vintage(app):
+    r = app.get(f"/api/metrics/pe/timeline?filer={CIK}")
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert {p["document"] for p in out["points"]} == {"A24", "A25"}
+    assert {f["document"] for f in out["filings"]} == {"A24", "A25"}
+    assert out["disagree"] == [], "these filings do not disagree"
+
+
+def test_the_timeline_reads_no_whole_table(app, monkeypatch):
+    """One company's rows, and the filings those rows name. Nothing wider.
+
+    The same property `test_pending_reads_no_whole_table` holds for `pending`,
+    asked of the read the chart is drawn from: a metric table is bounded by the
+    filer, the corpus is bounded by the documents already found, and the two big
+    normalized tables are not touched at all.
+    """
+    from qanat import catalog
+
+    issued: list[str] = []
+    real = catalog.Store.query
+
+    def spy(self, sql, params=None):
+        issued.append(" ".join(str(sql).split()))
+        return real(self, sql, params)
+
+    monkeypatch.setattr(catalog.Store, "query", spy)
+    s = app.app.state.qanat_session
+    out = catalog.timeline(s.store, s.project, "pe", CIK)
+    assert out["points"], "nothing was read, so nothing is proved"
+
+    assert issued, "the timeline issued no SQL at all"
+    for sql in issued:
+        assert "SELECT *" not in sql, sql
+        assert " WHERE " in sql, f"an unbounded read: {sql}"
+        if "metrics__" in sql:
+            # This filer's rows, not the metric table.
+            assert "WHERE CAST(subject AS VARCHAR) IN (" in sql, sql
+        if "raw__documents" in sql:
+            # Who the filer is, and the form of the filings already named.
+            assert ("WHERE CAST(entity AS VARCHAR) IN (" in sql
+                    or "WHERE CAST(id AS VARCHAR) IN (" in sql), sql
+        assert "normalized__facts" not in sql, f"the corpus is not read here: {sql}"
+        assert "normalized__spans" not in sql, f"the corpus is not read here: {sql}"
+
+
+def test_the_page_does_not_scroll_sideways_on_a_narrow_window():
+    """Measured at 375x812 in a browser: `scrollWidth` was 678 against a 375
+    viewport on every page, because the header is four things in a row and the
+    pages are a 240px column beside the rest, and neither can shrink. The chart
+    itself was innocent -- it is `width: 100%` with a viewBox -- but it lives in
+    the shell, so the Metrics page scrolled sideways with it. 375 and 375 now.
+    """
+    css = (Path(__file__).resolve().parents[1] / "src" / "qanat" / "app"
+           / "static" / "app.css").read_text()
+    narrow = css[css.index("@media (max-width: 760px)"):]
+    assert ".top { flex-wrap: wrap" in narrow
+    assert "nav { flex-wrap: wrap" in narrow
+    assert ".split { grid-template-columns: 1fr; }" in narrow
+    assert ".split > * { min-width: 0; }" in css, "a grid column cannot shrink"
+    assert ".timeline { width: 100%" in css, "the chart must follow its card"
+
+
+def test_the_chart_is_inline_svg_with_no_library():
+    """The page is plain JS with nothing to compile and that does not change
+    for a chart."""
+    js = APP_JS.read_text()
+    assert "function timelineSvg(out)" in js
+    assert '<svg class="timeline"' in js
+    shell = (Path(__file__).resolve().parents[1] / "src" / "qanat" / "app"
+             / "static" / "index.html").read_text()
+    assert shell.count("<script") == 1, "a library was added to the page"
+
+
+def test_the_page_does_not_work_out_which_dates_disagree():
+    """That is the server's answer. A page computing it is logic above the
+    service layer, and it is the one thing this chart is for."""
+    js = APP_JS.read_text()
+    chart = js[js.index("function timelineSvg"):js.index("async function metrics")]
+    assert "out.disagree" in chart
+    assert "new Set(out.disagree)" in js, "the covers table reads it too"
+
+
+def test_the_chart_does_not_shadow_the_html_escaper():
+    """`h` is the escaper. Destructuring the plot height as `h` made every
+    escape in the chart a type error, and the page rendered as one message."""
+    js = APP_JS.read_text()
+    chart = js[js.index("function timelineSvg"):js.index("async function metrics")]
+    assert "const { w, l, r, t: top, b } = PLOT" in chart
+    assert "h }" not in chart and "{ w, h," not in chart
+
+
+def test_the_company_is_in_the_route_so_a_link_lands_on_the_same_chart():
+    js = APP_JS.read_text()
+    assert 'q.get("filer")' in js
+    assert "#/metrics/${encodeURIComponent(one.id)}${f ? `?filer=" in js
+
+
+def test_the_formula_box_asks_for_all_five_columns():
+    js = APP_JS.read_text()
+    assert "SELECT subject, date, value, document, known FROM" in js

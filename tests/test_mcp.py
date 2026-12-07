@@ -169,6 +169,28 @@ def test_an_error_says_what_to_do_next(tmp_path: Path):
     session.close()
 
 
+def test_a_noteless_metric_table_is_refused_on_the_agent_surface(tmp_path: Path):
+    """**An agent gets the reason, not an empty list.** `screen_companies` on a
+    metric table that cannot name its filing used to answer from `date` alone,
+    so the answer looked like any other and nothing in it said otherwise.
+    """
+    session = _session(tmp_path)
+    ok = _call(session, "screen_companies",
+               {"clauses": [{"metric": "vol", "op": "lt", "value": 10}],
+                "as_of": "2025-12-31"})
+    assert ok["rows"], "the fixture metric answers before it is thinned"
+
+    thin = session.store.read("metrics.vol")[["subject", "date", "value"]].copy()
+    session.store.write("metrics.vol", thin, mode="replace", key=["subject", "date"])
+    with pytest.raises(mcp.ToolError) as e:
+        _call(session, "screen_companies",
+              {"clauses": [{"metric": "vol", "op": "lt", "value": 10}],
+               "as_of": "2025-12-31"})
+    said = str(e.value)
+    assert "metrics.vol" in said and "missing document, known" in said
+    session.close()
+
+
 def test_sample_table_honours_as_of(tmp_path: Path):
     session = _session(tmp_path)
     full = _call(session, "sample_table", {"ref": "normalized.prices", "limit": 10000})

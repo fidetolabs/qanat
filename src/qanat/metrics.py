@@ -113,10 +113,17 @@ class MetricError(Exception):
     """Something the caller can act on: a formula that will not run, or a clash."""
 
 
-#: What identifies one row of a metric's table. Two columns, because the table
-#: is one metric -- its name is the table's name and its version is the digest
-#: the execution recorded, so neither is a column that could disagree.
-METRIC_KEY = ("subject", "date")
+#: What identifies one row of a metric's table. The metric's own name is not in
+#: it -- the table is one metric -- and neither is its version, which is the
+#: digest the execution recorded.
+#:
+#: **`document` is in it, and that is what keeps a restatement.** A filer restates
+#: a year as a matter of routine, so two filings speak about one day and say
+#: different things. With `(subject, date)` alone the second one replaced the
+#: first, and the number somebody had already been shown was gone -- which is
+#: what `data-once-served-is-never-replaced-automatically` refuses, reached
+#: through the key rather than through a job.
+METRIC_KEY = ("subject", "date", "document")
 
 #: Written by `define_metric`, under the project's transforms directory.
 SCRIPT_DIR = "transforms/metrics"
@@ -126,7 +133,57 @@ SCRIPT_DIR = "transforms/metrics"
 _AS_OF_IN = re.compile(r":as_of\b")
 
 #: What a metric's formula has to select.
-REQUIRED = ("subject", "date", "value")
+#:
+#: **Two dates, because a value is about one day and known from another.** `date`
+#: is the day the value became true; `known` is the day the filing carrying it
+#: became public. For a series dated by filing day they are the same column
+#: twice, which is why one of them was enough until a row could be restated.
+#:
+#: **`document` is the word facts and spans already use for a filing**, and it is
+#: deliberately not `source`: that column is on both of them and means the
+#: connector that fetched the row. One word, one meaning, across the three
+#: tables a filing passes through.
+#:
+#: They part the moment two filings speak about one day, and a screen as of a
+#: past date can only be answered by the second.
+REQUIRED = ("subject", "date", "value", "document", "known")
+
+#: The two of `REQUIRED` that say where a value came from and when it became
+#: public. A table without them is readable SQL and an unanswerable question:
+#: every read in this product resolves a date, and neither date is on the row.
+SOURCE = ("document", "known")
+
+
+def unnamed_source(columns: Any) -> list[str]:
+    """Which of `SOURCE` a table does not hold, given its column names."""
+    held = {str(c).lower() for c in columns}
+    return [c for c in SOURCE if c not in held]
+
+
+def cannot_name_its_filing(ref: str, mid: str, missing: list[str],
+                           held: Any = ()) -> str:
+    """Why a read of this table is refused, and what rebuilds it.
+
+    **One sentence for every door**, because a screen, a trace and a timeline
+    are refused for the same reason and a caller that fixed one has fixed all
+    of them. `check` has refused a transform that does not declare these
+    columns since they existed; the read path used to narrow to `date` alone
+    instead, and handed out a figure from a filing that was not yet public.
+    """
+    holds = ", ".join(sorted({str(c).lower() for c in held})) or "(nothing)"
+    return (
+        f"metric '{mid}' cannot name the filing its values came from, so it cannot "
+        f"answer for a date: {ref} is missing {', '.join(missing)} and holds "
+        f"{holds}. A value whose filing is unknown may not have been public on the "
+        f"date asked for, and answering from it would hand back a number nobody "
+        f"could have known. Rebuild {ref} from a transform that carries `document` "
+        f"-- the filing the value came from -- and `CAST(as_of AS DATE) AS known` "
+        f"-- the day that filing became public -- out with subject, date and value, "
+        f"the way a scaffolded project's starter metric does. The old table has to "
+        f"go first: a keyed pass appends into the columns it already has, so the "
+        f"two new ones would be dropped on the way in. Nothing is lost -- a row "
+        f"that cannot name its filing cannot be checked"
+    )
 
 
 def script_path(mid: str) -> str:
@@ -178,20 +235,29 @@ def transform_sql(mid: str, sql: str) -> str:
     the thing to edit, and a script somebody edited under the generator would be
     overwritten by the next `define_metric` on the same id.
 
-    Three columns out. **No `metric` column** -- the table's name is the metric's
+    Five columns out. **No `metric` column** -- the table's name is the metric's
     name. **No `version` column** -- a literal here could not move when the
     formula did, and the version is the digest the execution recorded.
+
+    **`document` and `known` ride out with the value**, because a row that cannot
+    say which filing it came from cannot keep a restatement beside the number it
+    restated, and cannot be read as of a past date. This wrapper used to select
+    three columns and so dropped them however carefully the formula named them.
     """
     return (
         f"-- {mid}, generated by define_metric. **Edit the definition, not this\n"
         f"-- file**: the next define_metric on this id overwrites it.\n"
         f"--\n"
-        f"-- One row per subject per date. `date` is the metric's own, which is what\n"
-        f"-- makes this a series rather than an answer to one call.\n"
+        f"-- One row per subject per date per filing. `date` is the day the value\n"
+        f"-- became true and `known` is the day the filing carrying it became\n"
+        f"-- public -- two filings may speak about one date and disagree, and both\n"
+        f"-- rows are kept.\n"
         f"SELECT\n"
         f"  _m.subject                  AS subject,\n"
         f"  CAST(_m.date AS DATE)       AS date,\n"
-        f"  CAST(_m.value AS DOUBLE)    AS value\n"
+        f"  CAST(_m.value AS DOUBLE)    AS value,\n"
+        f"  CAST(_m.document AS VARCHAR) AS document,\n"
+        f"  CAST(_m.known AS DATE)      AS known\n"
         f"FROM (\n{sql.strip().rstrip(';')}\n) AS _m\n"
     )
 
@@ -349,10 +415,13 @@ def define(
         missing = [c for c in REQUIRED if c not in {x.lower() for x in columns}]
         if missing:
             raise MetricError(
-                f"a metric selects subject, date and value; this formula selects "
+                f"a metric selects {', '.join(REQUIRED)}; this formula selects "
                 f"{', '.join(columns)} and is missing {', '.join(missing)}. "
                 f"`date` is the day the value became true -- without it there is no "
-                f"series, only an answer to one call"
+                f"series, only an answer to one call. `document` is the filing the "
+                f"value came from and `known` is the day that filing became public "
+                f"-- without them a later filing's restatement overwrites this one, "
+                f"and a screen as of a past date cannot tell what was public then"
             )
 
     existed = project.definition(transform_id(mid)) is not None
@@ -482,7 +551,8 @@ def listing(project: Project, store: Store | None = None) -> list[dict[str, Any]
     return out
 
 
-__all__ = ["METRIC_KEY", "REQUIRED", "SCRIPT_DIR", "MetricError", "define",
+__all__ = ["METRIC_KEY", "REQUIRED", "SCRIPT_DIR", "SOURCE", "MetricError",
+           "cannot_name_its_filing", "define",
            "is_series", "listing", "metric_ref", "metrics_stage", "probe",
            "remove", "script_path", "tables_read", "takes_a_parameter",
-           "transform_id", "transform_sql"]
+           "transform_id", "transform_sql", "unnamed_source"]

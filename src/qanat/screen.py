@@ -238,9 +238,15 @@ def _clause(c: dict) -> Clause:
 
 
 # ------------------------------------------------------------------ the metrics
-def metric_values(store: Store, project, mid: str, as_of: str,
-                  version: str | None = None) -> pd.DataFrame:
-    """One metric for every subject, as it stood on one date.
+def metric_rows(store: Store, project, mid: str, as_of: str,
+                version: str | None = None) -> pd.DataFrame:
+    """One metric for every subject, as it stood on one date -- the whole row.
+
+    **The row and not just the number**, because the row says which filing the
+    number came from. A screen wants `subject` and `value` and reads them
+    through `metric_values`; a trace wants to name the filing the value rests
+    on, and that is a column on the row rather than a rule about nearby dates.
+    One read, so the two cannot disagree about which row a date resolves to.
 
     **Read from the table, and only from the table.** A metric is a transform's
     output, so the value a screen reports is the value that was written -- which
@@ -269,6 +275,12 @@ def metric_values(store: Store, project, mid: str, as_of: str,
 
     Which *row* for a date is the store's answer, not this one's: two rows for
     one key are a correction, and the `now` view returns the newest write.
+
+    **A table that holds no `document` or `known` is refused, not narrowed.**
+    It used to drop the `known` bound when the column was absent, which answered
+    an as-of question from a filing that may not have been public -- the one
+    thing a point-in-time read exists to prevent. The refusal names the column
+    and what rebuilds the table.
     """
     ref = project.metric_ref(mid) if project is not None else ""
     if not ref:
@@ -293,13 +305,38 @@ def metric_values(store: Store, project, mid: str, as_of: str,
             f"{', '.join(missing)}"
         )
 
-    where, params = ["CAST(date AS DATE) <= CAST(? AS DATE)"], [as_of]
+    # **A table that cannot name its filing is refused, not narrowed.** This
+    # used to fall back to filtering on `date` alone when `known` was absent,
+    # and a read as of 2025-10-01 then answered from a 10-K filed on the 31st
+    # -- the one failure the whole as-of read exists to prevent. Refusing makes
+    # a table written before these columns unreadable until it is rebuilt,
+    # which is the ruling: a row that cannot name its filing cannot be checked,
+    # so it is not data worth protecting, and the rebuild is local.
+    from qanat.metrics import cannot_name_its_filing, unnamed_source
+
+    unnamed = unnamed_source(held)
+    if unnamed:
+        raise ScreenError(cannot_name_its_filing(ref, mid, unnamed, held))
+
+    # **Two bounds, because a metric row carries two days.** `date` is the day
+    # the value became true and `known` is the day the filing carrying it became
+    # public -- and for a restatement `known` is *after* `date`, so filtering on
+    # `date` alone hands out a figure nobody could see yet.
+    #
+    # Filtering on `known` alone is not enough either: a value is not true
+    # before the period it is about has closed. Both, and the newest `date`
+    # among what is left wins -- which is *the most recent full year reported by
+    # this date*, the thing the formula used to decide at write time and threw
+    # years away doing.
+    where = ["CAST(date AS DATE) <= CAST(? AS DATE)",
+             "CAST(known AS DATE) <= CAST(? AS DATE)"]
+    params = [as_of, as_of]
     if version:
         # **Read the physical table, not the `now` view.** Pinning asks for the
         # rows one execution wrote, and some of those are rows the view treats
         # as superseded -- which is the whole point of being able to pin.
         reading = store.raw_ref(ref)
-        order = f'date DESC, "{SEQ_COL}" DESC'
+        order = f'date DESC, known DESC, "{SEQ_COL}" DESC'
         # Cast, because a table whose every execution is null -- one written
         # entirely outside a job -- reads back as VARCHAR.
         where.append(
@@ -308,12 +345,20 @@ def metric_values(store: Store, project, mid: str, as_of: str,
             f"WHERE definition_version = ?)")
         params.append(version)
     else:
-        reading, order = store.readable(ref), "date DESC"
+        reading = store.readable(ref)
+        # Two filings may speak about one `date`. The one known latest, of
+        # those public by `as_of`, is what a reader then would have been given.
+        order = "date DESC, known DESC"
 
+    # `date`, `document` and `known` travel with the row. They cost nothing to
+    # carry and they are what a trace needs: the filing this value came from is
+    # named on it.
+    extra = ["date", "document", "known"]
+    carried = "".join(f", CAST({c} AS VARCHAR) AS {c}" for c in extra)
     try:
         df = store.query(
-            f"SELECT subject, value FROM ("
-            f"  SELECT subject, value, row_number() OVER ("
+            f"SELECT subject, value{carried} FROM ("
+            f"  SELECT subject, value{carried}, row_number() OVER ("
             f"    PARTITION BY subject ORDER BY {order}) AS rn"
             f"  FROM {reading}"
             f"  WHERE {' AND '.join(where)}"
@@ -322,8 +367,12 @@ def metric_values(store: Store, project, mid: str, as_of: str,
         raise ScreenError(f"metric '{mid}' could not be read from {ref}: {exc}") from exc
 
     cols = {c.lower(): c for c in df.columns}
-    out = df[[cols["subject"], cols["value"]]].copy()
-    out.columns = ["subject", "value"]
+    out = df[[cols["subject"], cols["value"], *(cols[c] for c in extra)]].copy()
+    out.columns = ["subject", "value", *extra]
+    for c in extra:
+        out[c] = [None if v is None or pd.isna(v)
+                  else (str(v)[:10] if c != "document" else str(v))
+                  for v in out[c]]
     # A pin that matches nothing comes back empty, and an empty frame's columns
     # are typed by guesswork -- which then refuses to merge against the subject
     # list. Pinned to a digest nobody recorded, "no rows" is the right answer,
@@ -331,6 +380,16 @@ def metric_values(store: Store, project, mid: str, as_of: str,
     out["subject"] = out["subject"].astype(object)
     out["value"] = pd.to_numeric(out["value"], errors="coerce")
     return out
+
+
+def metric_values(store: Store, project, mid: str, as_of: str,
+                  version: str | None = None) -> pd.DataFrame:
+    """The two columns a screen joins on: `subject` and `value`.
+
+    The read is `metric_rows`, so a screen and a trace resolve a date to the
+    same row. This drops the columns a verdict has no use for.
+    """
+    return metric_rows(store, project, mid, as_of, version)[["subject", "value"]]
 
 
 # ---------------------------------------------------------------- the membership
@@ -995,6 +1054,7 @@ __all__ = [
     "ScreenError",
     "coverage",
     "forward_returns",
+    "metric_rows",
     "metric_values",
     "parse_clauses",
     "read_membership",

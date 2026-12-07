@@ -10,8 +10,8 @@ the logic lives here and both doors call it.
 
 from __future__ import annotations
 
+import contextlib
 import json
-from collections.abc import Iterable
 from typing import Any
 
 from qanat.models import Project
@@ -180,17 +180,16 @@ def progress(store: Store, project: Project, filer: str,
 
     held = read_company(store, project, filer, limit=limit, concepts=0)
     who = held["filer"]
-    ids = [str(x) for x in (who.get("cik"), who.get("ticker")) if x]
     # **The metric rule lives in one place**, because `pending` asks the same
     # question of the whole project and the two must not be able to disagree
     # about whether a filing has reached a metric.
-    days = _metric_days(store, project)
+    reached_by = _metric_documents(store, project)
 
     rows = []
     for f in held["filings"]:
         facts = int((f.get("facts") or {}).get("total") or 0)
         sections = f.get("sections")
-        reached = _metrics_reached(days, ids, f["filed"])
+        reached = _metrics_reached(reached_by, str(f["document"]))
         rows.append({
             "document": f["document"], "form": f["form"], "filed": f["filed"],
             "period_end": f["period_end"],
@@ -199,7 +198,7 @@ def progress(store: Store, project: Project, filer: str,
             "sections": None if sections is None else len(sections),
             "metrics": reached,
         })
-    return {"filer": who, "metrics": sorted(days), "filings": rows}
+    return {"filer": who, "metrics": sorted(reached_by), "filings": rows}
 
 
 def _corpus_ref(project: Project, which: str) -> str:
@@ -244,48 +243,45 @@ def _documents_with_a_row(store: Store, ref: str,
     return {str(x) for x in got["d"]}
 
 
-def _metric_days(store: Store, project: Project) -> dict[str, set[tuple[str, str]]]:
-    """Per metric, every `(subject, date)` it holds a row for.
+def _metric_documents(store: Store, project: Project) -> dict[str, set[str]]:
+    """Per metric, every filing that wrote a row for it.
 
-    **The join `removal.py` already makes.** A metric row is keyed by subject and
-    date and names no filing, so this pair is the only thing that ties one to a
-    filing -- and it is what `removal` resolves to say which metric values a
-    removal takes with it. One aggregate per metric table, never a whole table.
+    **Exact, where this used to be a guess.** A metric row carries the
+    `document` it came from, so *has this filing reached this metric* is a
+    lookup rather than a rule about nearby dates. It was *does the filer have a
+    value dated at or after this filing* -- which marked every older filing done
+    the moment a newer one landed -- and then *is there a row at this filing's
+    own date*, which stopped being answerable at all once `date` became the year
+    a number is about rather than the day something was filed.
+
+    One aggregate per metric table, never a whole table.
+
+    **A table with no `document` reports nothing reached, and that is left as
+    it is.** This answers *what is left to do*, not *what is a value worth*: a
+    table that cannot name a filing has reached none of them as far as anybody
+    can check, so every filing shows as still owing this metric -- which is
+    true, because the table has to be rebuilt before it can be read at all.
+    Refusing here would take down the whole progress page over a work list.
     """
-    out: dict[str, set[tuple[str, str]]] = {}
+    out: dict[str, set[str]] = {}
     for mid in project.metric_ids():
         ref = project.metric_ref(mid)
-        days: set[tuple[str, str]] = set()
+        docs: set[str] = set()
         if ref and store.table_info(ref) is not None:
-            got = store.query(
-                f"SELECT DISTINCT CAST(subject AS VARCHAR) AS s, "
-                f"CAST(date AS VARCHAR) AS d FROM {store.readable(ref)}")
-            for r in got.itertuples():
-                if r.d is not None and str(r.d) not in ("NaT", "None", "nan"):
-                    days.add((str(r.s), str(r.d)[:10]))
-        out[mid] = days
+            info = store.table_info(ref)
+            if "document" in {c for c, _ in (info.columns if info else [])}:
+                got = store.query(
+                    f"SELECT DISTINCT CAST(document AS VARCHAR) AS d "
+                    f"FROM {store.readable(ref)}")
+                docs = {str(x) for x in got["d"] if x is not None}
+        out[mid] = docs
     return out
 
 
-def _metrics_reached(days: dict[str, set[tuple[str, str]]], subjects: Iterable[str],
-                     filed: str) -> list[str]:
-    """Which metrics hold a row for this filing.
-
-    **One rule, read by `progress` and by `pending`**, and a strict one: the
-    metric has a row at this filing's own date, not merely a newer one for the
-    same filer.
-
-    It used to ask whether the filer had a value dated at or after this day --
-    *the value a read as of that day would see.* That sentence is true and it is
-    not what the column beside `Facts` and `Sections` means: **one newer filing
-    marked every older one done**, including filings nothing had parsed. Worse,
-    `pending` read the same answer to decide whether the metric had work, so an
-    older filing's facts could land and the metric never ran over them.
-    """
-    ids = [s for s in subjects if s]
-    day = str(filed)[:10]
-    return sorted(mid for mid, held in days.items()
-                  if any((s, day) in held for s in ids))
+def _metrics_reached(by_metric: dict[str, set[str]], document: str) -> list[str]:
+    """Which metrics this filing wrote a row for. One rule, read by `progress`
+    and by `pending`, so the two cannot disagree."""
+    return sorted(mid for mid, docs in by_metric.items() if document in docs)
 
 
 def stale(store: Store, project: Project) -> list[str]:
@@ -407,7 +403,7 @@ def pending(store: Store, project: Project,
     except CatalogError as exc:
         spans_note = str(exc)
 
-    days = _metric_days(store, project)
+    reached_by = _metric_documents(store, project)
     waits_on = _metrics_wait_on(project)
     # **What has work to do, asked per transform.** A metric is not per-filing:
     # its rows are keyed by subject and date, and whether it should run again is
@@ -418,7 +414,6 @@ def pending(store: Store, project: Project,
                         "stale": len(behind)}
     for r in held.itertuples():
         doc, filed = str(r.document), str(r.filed)[:10]
-        subjects = {str(x) for x in (r.filer, r.ticker) if x and str(x) != "None"}
         row: dict[str, Any] = {"document": doc, "filer": str(r.filer),
                                "ticker": None if not r.ticker else str(r.ticker),
                                "form": None if not r.form else str(r.form),
@@ -428,7 +423,7 @@ def pending(store: Store, project: Project,
         # n/a is a form with no vocabulary, and it gets no key at all.
         if spans_note is None and vocabulary(row["form"]):
             row["sections"] = doc not in has_spans
-        reached = set(_metrics_reached(days, subjects, filed))
+        reached = set(_metrics_reached(reached_by, doc))
         row["metrics"] = [mid for mid in mids if mid not in reached]
 
         # **What this filing cannot be asked for yet, and why.** A metric reads
@@ -463,45 +458,183 @@ def pending(store: Store, project: Project,
     return out
 
 
+def timeline(store: Store, project: Project, mid: str,
+             filer: str) -> dict[str, Any]:
+    """One company's whole series for one metric, every filing's opinion of it.
+
+    **The read the chart is drawn from, and the answer to *which dates does this
+    filing cover*.** A metric row carries the filing it came from, so covering is
+    read rather than inferred: a filing covers the dates of the rows that name
+    it, and nothing is assumed about the gaps between them. Two filings may
+    cover one date and disagree, and neither supersedes the other -- which date
+    a reader is given depends on when they are reading from, and that is
+    `metric_values`' job, not this one's.
+
+    **Every vintage, unfiltered.** This is the page that exists to show that two
+    filings said different things, so it must not quietly pick one.
+
+    **A metric table that names no filing is refused.** There is no timeline to
+    draw from rows that cannot say which filing they came from, and drawing one
+    anyway -- which is what selecting `NULL` for `document` and `known` did --
+    is a chart of the one thing it is for, left blank.
+    """
+    from qanat.metrics import cannot_name_its_filing, unnamed_source
+    from qanat.reading import resolve_filer
+
+    if mid not in project.metric_ids():
+        raise CatalogError(f"no metric called '{mid}'. This project has: "
+                           f"{', '.join(project.metric_ids()) or '(none defined)'}")
+    ref = project.metric_ref(mid)
+    who = resolve_filer(store, project, filer)
+    ids = [str(x) for x in (who.get("cik"), who.get("ticker")) if x]
+    out: dict[str, Any] = {"metric": mid, "filer": who, "points": [],
+                           "filings": [], "disagree": []}
+    if not ref or store.table_info(ref) is None or not ids:
+        return out
+
+    # **A line per filing needs the filing named, so a table that cannot name
+    # one is refused rather than drawn with nulls.** It used to select `NULL AS
+    # doc` and `NULL AS k`, which drew a chart whose whole subject -- which
+    # filing said what, and where two of them disagree -- was blank, and left a
+    # reader to read the blanks as *one filing said all of this*.
+    columns = [c for c, _ in (store.table_info(ref).columns or [])]
+    unnamed = unnamed_source(columns)
+    if unnamed:
+        raise CatalogError(cannot_name_its_filing(ref, mid, unnamed, columns))
+
+    marks = ", ".join("?" for _ in ids)
+    got = store.query(
+        f"SELECT CAST(date AS VARCHAR) AS d, value, "
+        f"CAST(document AS VARCHAR) AS doc, CAST(known AS VARCHAR) AS k "
+        f"FROM {store.readable(ref)} "
+        f"WHERE CAST(subject AS VARCHAR) IN ({marks}) ORDER BY 1, 4", ids)
+
+    points = [{"date": str(r.d)[:10],
+               "value": None if r.value is None else float(r.value),
+               "document": None if r.doc is None else str(r.doc),
+               "known": None if r.k is None else str(r.k)[:10]}
+              for r in got.itertuples()]
+    out["points"] = points
+
+    # **Which dates each filing covers**, read off the rows that name it. A date
+    # between two of them is not covered: a span would be the same guess in a
+    # new shape, and nothing here supersedes anything.
+    covers: dict[str, list[str]] = {}
+    for p in points:
+        if p["document"]:
+            covers.setdefault(p["document"], []).append(p["date"])
+
+    known_docs = _filing_rows(store, project, sorted(covers))
+    out["filings"] = [
+        {"document": doc,
+         "form": known_docs.get(doc, {}).get("form"),
+         "filed": known_docs.get(doc, {}).get("filed"),
+         "covers": sorted(set(dates))}
+        for doc, dates in sorted(covers.items(),
+                                 key=lambda kv: known_docs.get(kv[0], {}).get("filed") or "")
+    ]
+
+    # **Where two filings gave different numbers for one date.** Computed here
+    # and not in the page: a page working it out itself is logic above the
+    # service layer, and this is the one thing the chart is for.
+    by_date: dict[str, set[float]] = {}
+    for p in points:
+        if p["value"] is not None:
+            by_date.setdefault(p["date"], set()).add(round(p["value"], 10))
+    out["disagree"] = sorted(d for d, vs in by_date.items() if len(vs) > 1)
+    return out
+
+
+def _filing_rows(store: Store, project: Project,
+                 documents: list[str]) -> dict[str, dict[str, Any]]:
+    """Form, filing day and period for each document named, from the corpus."""
+    if not documents:
+        return {}
+    try:
+        docs = _corpus_ref(project, "documents")
+    except CatalogError:
+        return {}
+    if not store.exists(docs):
+        return {}
+    form = ("CAST(doc_type AS VARCHAR)" if _column(store, docs, "doc_type")
+            else "CAST(NULL AS VARCHAR)")
+    period = ("CAST(period_end AS VARCHAR)" if _column(store, docs, "period_end")
+              else "CAST(NULL AS VARCHAR)")
+    marks = ", ".join("?" for _ in documents)
+    got = store.query(
+        f"SELECT CAST(id AS VARCHAR) AS id, {form} AS form, "
+        f"CAST(published_at AS VARCHAR) AS filed, {period} AS period_end "
+        f"FROM {store.readable(docs)} "
+        f"WHERE CAST(id AS VARCHAR) IN ({marks})", documents)
+    return {str(r.id): {"form": None if not r.form else str(r.form),
+                        "filed": None if not r.filed else str(r.filed)[:10],
+                        "period_end": (None if not r.period_end
+                                       else str(r.period_end)[:10])}
+            for r in got.itertuples()}
+
+
 def executions(store: Store, limit: int = 30) -> dict[str, Any]:
     """The most recent executions, newest first."""
     return {"executions": store.recent_executions(int(limit))}
 
 
 def trace_value(store: Store, project: Project, mid: str, filer: str,
-                as_of: str) -> dict[str, Any]:
+                as_of: str, version: str | None = None) -> dict[str, Any]:
     """One metric, one company, one date: the value, what it was computed from,
-    and the tagged facts of the filing it rests on.
+    and the tagged facts of the filing it came from.
 
     Read top to bottom it is the chain a person checks a number by: the value a
-    screen would see, the tables feeding the metric, and the facts of the last
-    filing at or before the date. The value is `metric_values`' -- the same read a
-    screen makes -- so this cannot show a number a screen would not.
+    screen would see, the tables feeding the metric, and the facts of the filing
+    that value rests on. The row is `metric_rows`' -- the same read a screen
+    makes -- so this cannot show a number a screen would not.
+
+    **The filing is the one the row names, not the last one before the date.**
+    That used to be a guess, and with every vintage kept it was the wrong guess:
+    a screen as of a date before a restatement was public answers from the older
+    filing, while *the last filing at or before the date* could name a filing
+    that had nothing to do with the number. The row carries `document`, so the
+    answer is read.
+
+    A row whose `document` is not a filing this corpus holds -- a vendor series
+    naming its batch -- has no filing to show, and saying so is better than
+    showing one it did not come from.
     """
-    from qanat.reading import read_company, read_facts, resolve_filer
-    from qanat.screen import metric_values
+    from qanat.reading import read_facts, resolve_filer
+    from qanat.screen import metric_rows
 
     if mid not in project.metric_ids():
         raise CatalogError(f"no metric called '{mid}'. This project has: "
                            f"{', '.join(project.metric_ids()) or '(none defined)'}")
     who = resolve_filer(store, project, filer)
     ids = {str(x) for x in (who.get("cik"), who.get("ticker")) if x}
-    vals = metric_values(store, project, mid, as_of)
-    mine = vals[vals["subject"].astype(str).isin(ids)]
-    value = None if mine.empty else mine["value"].iloc[0]
+    rows = metric_rows(store, project, mid, as_of, version)
+    mine = rows[rows["subject"].astype(str).isin(ids)]
+    row = None if mine.empty else mine.iloc[0]
+    value = None if row is None else row["value"]
     lineage = trace(project, project.metric_ref(mid))
 
+    document = None if row is None else (row.get("document") or None)
     filing = None
     facts: dict[str, Any] = {"facts": []}
-    held = read_company(store, project, filer, to=as_of, limit=1, concepts=0)
-    if held["filings"]:
-        filing = {k: held["filings"][0][k] for k in ("document", "form", "filed",
-                                                     "period_end")}
-        facts = read_facts(store, project, filing["document"], limit=50)
-    return {"metric": mid, "filer": who, "as_of": as_of,
-            "value": None if value is None else float(value),
-            "computed_from": lineage["upstream"], "filing": filing,
-            "facts": facts}
+    if document:
+        held = _filing_rows(store, project, [document]).get(document)
+        if held is not None:
+            filing = {"document": document, **held}
+        with contextlib.suppress(Exception):
+            facts = read_facts(store, project, document, limit=50)
+    out = {"metric": mid, "filer": who, "as_of": as_of,
+           "value": None if value is None else float(value),
+           "computed_from": lineage["upstream"], "filing": filing,
+           "facts": facts}
+    if row is not None:
+        # The two days the row carries, so a reader can see *why* this vintage
+        # and not a later one: `date` is what the number is about and `known` is
+        # the day it became public, which is never after the as-of date.
+        out["date"] = row.get("date")
+        out["known"] = row.get("known")
+    if version:
+        out["version"] = version
+    return out
 
 
 def script(project: Project, root: Any, did: str) -> dict[str, Any]:

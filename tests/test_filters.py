@@ -51,7 +51,8 @@ def project(tmp_path: Path) -> tuple[Project, Path, Store]:
     (tmp_path / "transforms" / "metrics").mkdir(parents=True)
     for m in ("pe", "roe"):
         (tmp_path / "transforms" / "metrics" / f"{m}.sql").write_text(
-            "SELECT subject, as_of AS date, close AS value FROM raw__prices")
+            "SELECT subject, as_of AS date, close AS value, "
+            "'prices' AS document, as_of AS known FROM raw__prices")
     (tmp_path / "data").mkdir()
     p, root = load(tmp_path)
     s = Store(p.store_url(root))
@@ -59,13 +60,18 @@ def project(tmp_path: Path) -> tuple[Project, Path, Store]:
     s.write("raw.prices", pd.DataFrame({
         "subject": ["A", "A", "B", "B", "C", "C"], "as_of": dates,
         "close": [1.0] * 6}), mode="replace")
+    # Both tables name the filing each row came from: a metric table without
+    # `document` and `known` is refused rather than narrowed.
+    docs = ["A-2023", "A-2024", "B-2023", "B-2024", "C-2023", "C-2024"]
     s.write("metrics.pe", pd.DataFrame({
         "subject": ["A", "A", "B", "B", "C", "C"], "date": dates,
-        "value": [5.0, 8.0, 50.0, 9.0, 12.0, 30.0]}),
+        "value": [5.0, 8.0, 50.0, 9.0, 12.0, 30.0],
+        "document": docs, "known": dates}),
         mode="replace", key=["subject", "date"])
     s.write("metrics.roe", pd.DataFrame({
         "subject": ["A", "A", "B", "B", "C", "C"], "date": dates,
-        "value": [0.2, 0.3, 0.1, 0.05, 0.25, 0.4]}),
+        "value": [0.2, 0.3, 0.1, 0.05, 0.25, 0.4],
+        "document": docs, "known": dates}),
         mode="replace", key=["subject", "date"])
     yield p, root, s
     s.close()

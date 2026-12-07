@@ -53,7 +53,7 @@ time_columns:
   normalized.facts: as_of
   normalized.spans: as_of
   # One clock per metric table, because one metric is one table.
-  metrics.net_margin: date
+  metrics.net_margin: known
 
 # ------------------------------------------------------------------ the corpus --
 # Which tables hold the documents and the numbers pulled out of them. The
@@ -140,7 +140,7 @@ transform_job_definitions:
     from: [normalized.facts]
     to:   [metrics.net_margin]
     script: transforms/metrics/net_margin.sql
-    key:  [subject, date]
+    key:  [subject, date, document]
     options:
       unit: ratio
       description: >
@@ -167,9 +167,21 @@ transform_job_definitions:
 NET_MARGIN_SQL = """\
 -- net_margin -- the starter metric, as a series.
 --
--- **One row per subject per filing date.** `date` is the day the value became
--- true, which is what makes this a series rather than an answer to one call:
--- `time_columns` filters it exactly as it filters the facts underneath.
+-- **One row per filing per fiscal year it reports.** The three columns beside
+-- the value are three different things and the names mean what they say:
+--
+--   date      the year the number is about -- the day it became true
+--   known     the day the filing carrying it became public
+--   document  that filing
+--
+-- `date` used to hold a filing day too, which made two columns of filing dates
+-- and no column for the period. A fiscal year with no filing day after it then
+-- had nowhere to sit, so a 10-K's older years -- it reports three -- were
+-- computed and discarded.
+--
+-- **A 10-K reports the year before it, and the year before that.** So one
+-- fiscal year is normally reported by two or three filings, and each gets its
+-- own row: that is where a restatement lives, and both numbers are kept.
 --
 -- It used to take the date as a parameter -- `as_of <= :as_of`, collapsing to
 -- one row per company -- and store nothing. That kind is gone. With nothing
@@ -177,45 +189,43 @@ NET_MARGIN_SQL = """\
 -- ran over every row, so a screen could return a figure that was not public
 -- yet. A stored row also names the execution that wrote it; a computed one has
 -- nothing to name.
+--
+-- **Nothing here picks which year a day belongs to.** That is a read, not a
+-- write: a screen as of D takes the newest `date` whose `known` is on or before
+-- D. Deciding it here is what threw years away.
 WITH annual AS (
-  SELECT subject, concept, value, as_of, period_end
+  SELECT subject, document, concept, value, as_of, period_end
   FROM normalized__facts
   WHERE dims = '{}' AND NOT is_instant
     AND date_diff('day', period_start, period_end) BETWEEN 350 AND 380
 ), ni AS (
-  SELECT subject, as_of, value,
-         row_number() OVER (PARTITION BY subject, as_of
-                            ORDER BY period_end DESC) AS rn
+  -- Every full year the filing reports, not only its newest.
+  SELECT subject, document, as_of, period_end, max(value) AS value
   FROM annual WHERE concept = 'us-gaap:NetIncomeLoss'
+  GROUP BY subject, document, as_of, period_end
 ), rev AS (
   -- Both revenue tags are accepted and the contract one wins, because a filer
   -- tagging both means the same number twice.
-  SELECT subject, as_of, value,
-         row_number() OVER (PARTITION BY subject, as_of
-                            ORDER BY period_end DESC,
-                            CASE concept
-                              WHEN 'us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax' THEN 0
-                              ELSE 1 END) AS rn
-  FROM annual WHERE concept IN (
-    'us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax',
-    'us-gaap:Revenues')
-), reported AS (
-  SELECT ni.subject, ni.as_of, ni.value / NULLIF(rev.value, 0) AS value
-  FROM ni JOIN rev
-    ON rev.subject = ni.subject AND rev.as_of = ni.as_of AND rev.rn = 1
-  WHERE ni.rn = 1
-),
--- Every day anything was filed. A 10-Q carries no annual figure, so the value
--- holds flat from the last filing that reported one, which is what
--- `as_of <= :as_of` used to produce one date at a time.
-filing_days AS (SELECT DISTINCT subject, as_of FROM normalized__facts)
-SELECT d.subject,
-       CAST(d.as_of AS DATE) AS date,
-       r.value               AS value
-FROM filing_days d
-ASOF JOIN reported r
-  ON d.subject = r.subject AND d.as_of >= r.as_of
-WHERE r.value IS NOT NULL
+  SELECT subject, document, as_of, period_end, value FROM (
+    SELECT subject, document, as_of, period_end, value,
+           row_number() OVER (PARTITION BY subject, document, as_of, period_end
+                              ORDER BY CASE concept
+                                WHEN 'us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax' THEN 0
+                                ELSE 1 END, value DESC) AS rn
+    FROM annual WHERE concept IN (
+      'us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax',
+      'us-gaap:Revenues')
+  ) WHERE rn = 1
+)
+SELECT ni.subject                   AS subject,
+       CAST(ni.period_end AS DATE)  AS date,
+       ni.value / NULLIF(rev.value, 0) AS value,
+       ni.document                  AS document,
+       CAST(ni.as_of AS DATE)       AS known
+FROM ni JOIN rev
+  ON rev.subject = ni.subject AND rev.document = ni.document
+ AND rev.as_of = ni.as_of AND rev.period_end = ni.period_end
+WHERE ni.value / NULLIF(rev.value, 0) IS NOT NULL
 """
 
 PARSE_FACTS_PY = '''\

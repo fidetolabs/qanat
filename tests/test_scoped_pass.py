@@ -49,7 +49,7 @@ transform_job_definitions:
   - {id: parse_spans, from: [raw.documents], to: [normalized.spans],
      script: transforms/parse_spans.py, options: {reads: raw.documents}}
   - {id: margin, from: [normalized.facts], to: [metrics.margin],
-     script: transforms/metrics/margin.sql, key: [subject, date]}
+     script: transforms/metrics/margin.sql, key: [subject, date, document]}
 """
 
 #: The shape of a scaffolded parser: loop over what `ctx.read` hands back, and
@@ -93,9 +93,10 @@ def run(ctx):
 '''
 
 MARGIN_SQL = """\
-SELECT subject, CAST(as_of AS DATE) AS date, max(value) AS value
+SELECT subject, CAST(as_of AS DATE) AS date, max(value) AS value,
+       document, CAST(as_of AS DATE) AS known
 FROM normalized__facts
-GROUP BY subject, CAST(as_of AS DATE)
+GROUP BY subject, CAST(as_of AS DATE), document
 """
 
 
@@ -329,7 +330,9 @@ def test_a_metric_runs_whole_and_replaces_only_its_own_keys(ready):
     store, project, root = ready
     store.write("metrics.margin", pd.DataFrame({
         "subject": ["0000789019"], "date": pd.to_datetime(["2020-01-01"]),
-        "value": [9.0]}), mode="append", key=["subject", "date"])
+        "value": [9.0], "document": ["M20"],
+        "known": pd.to_datetime(["2020-01-01"])}),
+        mode="append", key=["subject", "date", "document"])
 
     a_filing(store, "A26", "2026-08-01")
     out = runner.run(store, project, root, pending=True)
@@ -522,7 +525,8 @@ def test_what_the_metrics_wait_on_is_read_off_the_project(ready):
     (root / "jobs.yaml").write_text((root / "jobs.yaml").read_text().replace(
         "from: [normalized.facts]", "from: [normalized.spans]"))
     (root / "transforms" / "metrics" / "margin.sql").write_text(
-        "SELECT subject, max(as_of) AS date, 1.0 AS value FROM normalized__spans GROUP BY subject")
+        "SELECT subject, max(as_of) AS date, 1.0 AS value, document, "
+        "max(as_of) AS known FROM normalized__spans GROUP BY subject, document")
     other, _ = load(str(root))
     assert _metrics_wait_on(other) == ["sections"]
 
@@ -587,9 +591,10 @@ def test_a_metric_that_ran_and_found_nothing_does_not_hold_the_button_open(ready
     # A formula that yields nothing before 2024 -- the shape of a metric that
     # needs history a filing does not have behind it.
     (root / "transforms" / "metrics" / "margin.sql").write_text(
-        "SELECT subject, CAST(as_of AS DATE) AS date, max(value) AS value "
+        "SELECT subject, CAST(as_of AS DATE) AS date, max(value) AS value, "
+        "document, CAST(as_of AS DATE) AS known "
         "FROM normalized__facts WHERE as_of >= DATE '2024-01-01' "
-        "GROUP BY subject, CAST(as_of AS DATE)")
+        "GROUP BY subject, CAST(as_of AS DATE), document")
     project, _ = load(str(root))
     a_filing(store, "A23", "2023-11-01")
 

@@ -50,6 +50,9 @@ SHAPE = "SELECT * FROM raw__docs\n"
 
 FACTS = pd.DataFrame({
     "subject": ["AAPL", "MSFT"],
+    # Facts carry the filing they were parsed out of, and a metric over them
+    # carries it through -- that is how a metric row says where it came from.
+    "document": ["A24", "M24"],
     "value": [10.0, 20.0],
     "as_of": pd.to_datetime(["2024-01-01", "2024-01-01"]),
 })
@@ -76,7 +79,8 @@ def project(tmp_path: Path):
 
 
 #: A formula carrying its own date, which is the only kind there is.
-GOOD = "SELECT subject, as_of AS date, value FROM normalized__facts"
+GOOD = ("SELECT subject, as_of AS date, value, document, as_of AS known "
+        "FROM normalized__facts")
 
 
 def define(project, **kw):
@@ -139,7 +143,8 @@ def test_a_formula_with_a_syntax_error_is_refused_at_save_time(project):
 def test_a_formula_naming_an_unknown_column_is_refused_with_the_databases_message(project):
     with pytest.raises(metrics.MetricError, match="nosuchcol"):
         define(project, mid="bad",
-               sql="SELECT subject, as_of AS date, nosuchcol AS value "
+               sql="SELECT subject, as_of AS date, nosuchcol AS value, "
+                   "document, as_of AS known "
                    "FROM normalized__facts")
 
 
@@ -171,8 +176,9 @@ def test_a_formula_reading_no_declared_table_is_refused(project):
     """There would be nothing for a transform to depend on, and nothing to
     recompute it from."""
     with pytest.raises(metrics.MetricError, match="reads no table"):
-        define(project, mid="x", sql="SELECT 'A' AS subject, DATE '2024-01-01' AS date, "
-                                     "1.0 AS value")
+        define(project, mid="x",
+               sql="SELECT 'A' AS subject, DATE '2024-01-01' AS date, 1.0 AS value, "
+                   "'A24' AS document, DATE '2024-01-01' AS known")
 
 
 def test_a_table_declared_and_not_yet_written_is_a_warning_not_a_refusal(tmp_path):
@@ -210,7 +216,8 @@ def test_replacing_a_formula_appends_its_values_beside_the_old_ones(project):
 
     pr2, _ = load(root)
     second = metrics.define(store, pr2, root, mid="val",
-                            sql="SELECT subject, as_of AS date, value * 2 AS value "
+                            sql="SELECT subject, as_of AS date, value * 2 AS value, "
+                                "document, as_of AS known "
                                 "FROM normalized__facts")
     assert second["replaced"] is True
     assert second["version"] != first["version"], "the digest moved with the formula"

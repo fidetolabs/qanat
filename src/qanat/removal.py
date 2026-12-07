@@ -67,12 +67,21 @@ def _the_filing(store: Store, docs: str, accession: str) -> dict[str, Any]:
     return {k: got.iloc[0][k] for k in got.columns}
 
 
-def _metric_hits(store: Store, project: Project, entity: Any, when: Any) -> list[dict[str, Any]]:
-    """Every metric value computed for this subject on this filing's date.
+def _metric_hits(store: Store, project: Project, entity: Any, when: Any,
+                 accession: str) -> list[dict[str, Any]]:
+    """Every metric value this filing produced.
 
-    **The cascade that surprises people.** A metric row is keyed by subject and
-    date, not by document, so nothing in it says which filing it came from. The
-    join is resolved here rather than left as "and some metrics".
+    **The cascade that surprises people, and it is exact now.** A metric row
+    carries the `document` it came from, so removing a filing takes the rows that
+    name it and leaves alone a row another filing wrote for the same day. That
+    distinction is the whole point of keeping both: a restatement is a second
+    row, and removing the filing that was restated must not take the
+    restatement with it.
+
+    **A table with no `document` falls back to subject and date**, which is what
+    this did for every metric before the column existed. It over-reports --
+    it cannot tell two filings' rows apart -- and over-reporting what a removal
+    takes is the safe direction, because the count is shown before it acts.
     """
     out: list[dict[str, Any]] = []
     day = str(when)[:10]
@@ -80,14 +89,17 @@ def _metric_hits(store: Store, project: Project, entity: Any, when: Any) -> list
         ref = project.metric_ref(mid)
         if not ref or not store.exists(ref):
             continue
-        where = (f'subject = {sql_literal(str(entity))} '
-                 f"AND CAST(date AS DATE) = DATE {sql_literal(day)}")
-        cols = {c for c, _ in (store.table_info(ref).columns if store.table_info(ref) else [])}
-        if not {"subject", "date"} <= cols:
-            # A metrics table without both columns is not keyed the way a metric
-            # is, so nothing here can say which of its rows came from this
-            # filing. Asked rather than caught: a swallowed exception here would
-            # silently under-report what a removal takes.
+        info = store.table_info(ref)
+        cols = {c for c, _ in (info.columns if info else [])}
+        if "document" in cols:
+            where = f"document = {sql_literal(str(accession))}"
+        elif {"subject", "date"} <= cols:
+            where = (f'subject = {sql_literal(str(entity))} '
+                     f"AND CAST(date AS DATE) = DATE {sql_literal(day)}")
+        else:
+            # Not keyed the way a metric is, so nothing here can say which of its
+            # rows came from this filing. Asked rather than caught: a swallowed
+            # exception would silently under-report what a removal takes.
             continue
         n = store.count_where(ref, where)
         if n:
@@ -114,7 +126,7 @@ def preview(store: Store, project: Project, accession: str) -> dict[str, Any]:
             if n:
                 goes.append({"what": label, "table": ref, "rows": int(n),
                              "where": f"document = {lit}"})
-    goes.extend({"what": "metric values", **m} for m in _metric_hits(store, project, entity, when))
+    goes.extend({"what": "metric values", **m} for m in _metric_hits(store, project, entity, when, accession))
 
     return {
         "accession": accession,

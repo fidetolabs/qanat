@@ -1,5 +1,165 @@
 # Changelog
 
+## Unreleased
+
+### A metric table that cannot name its filing is refused, not narrowed
+
+**`check` has refused a transform that does not declare `document` and `known` since the columns
+existed. The read path did not.** `metric_rows` guarded with `if "known" in held:` and, when the
+column was absent, quietly fell back to filtering on `date` alone — so a metric table written
+before those columns existed, or by a transform that side-stepped `check`, answered a screen as if
+every value had always been public. Measured: a table holding `subject · date · value` with
+net margin 0.25 for FY2025 answered a read as of 2025-10-01 with 0.25, from a 10-K filed on the
+31st. That is the one failure the as-of read exists to prevent, and it was reachable through the
+screen, the trace and the MCP surface alike.
+
+The read refuses now, and the refusal names the metric table, the column that is missing, and what
+rebuilds it: a transform carrying `document` and `CAST(as_of AS DATE) AS known` out with the value,
+the pattern the scaffolded starter metric already uses. **No fallback and no *source unknown*
+label** — a row that cannot name its filing cannot be checked, so there is nothing to show with a
+caveat on it. The same sentence comes back from every door, because a caller who has fixed one read
+has fixed all of them. The Metrics page timeline refuses for the same reason rather than drawing a
+chart whose every filing is blank, and the HTTP and MCP surfaces carry the refusal as an error with
+the reason on it rather than a 500 or an empty list of points.
+
+**The cost is a breaking read, and it was measured before the choice was made**: on one project, six
+metric tables and 4,719 rows, not one carrying either column. Those tables become unreadable until
+they are rebuilt. Re-ingesting the filings does not do it — the tables are computed by that
+project's own SQL, which selects only `subject, date, value`, so the SQL has to carry both columns
+out. **And the old table has to go before the pass runs**: a keyed metric transform writes
+`append`, and an append into a three-column table drops the two new columns on the way in, leaving
+the table narrow and still refused. The refusal says so rather than leaving it to be discovered.
+
+**What was deliberately left narrow.** `progress` and `pending` report a metric with no `document`
+as reached by no filing, so every filing shows as still owing it. That answers *what is left to
+do*, not *what is a value worth*, and it is true: the table has to be rebuilt before it can be read
+at all. `removal` still falls back to `(subject, date)` for a table with no `document` and
+over-reports what it would take, which is the safe direction and is on the record separately.
+
+### A trace names the filing its row came from, not the nearest one
+
+**`trace_value` picked the last filing at or before the date**, which was the best rule available
+while nothing recorded where a value came from. A row names its filing now, so the answer is read —
+and the old rule was not merely approximate: on a corpus with a 10-Q between two 10-Ks, a value
+computed from the 10-K was traced to the 10-Q, which reports no full year and contributed nothing.
+The tagged facts shown under a value are that filing's too, so the chain a person checks a number
+by no longer changes filing halfway down.
+
+The read behind it is `metric_rows` — the same bounded read `metric_values` makes, carrying the
+row's `date`, `document` and `known` — so a screen and a trace cannot disagree about which vintage
+a date resolves to. A trace reports those two days beside the value, and the page says *the filing
+it came from*. `GET /api/metrics/{id}/trace` takes an optional `version`, so a pinned read can be
+traced on both axes: the formula that answered and the day it was asked about.
+
+**A pinned version is still a read as of a date.** Pinning names the digest that produced a row and
+says nothing about which filing was public; the `known` bound applies either way, and a pinned
+screen at a date before the filing existed returns nothing rather than a number.
+
+**A screen as of a past date, measured.** On a project where a 10-K/A restates FY2025 from 0.25 to
+0.275 on 2026-11-20: a screen at 2026-01-01 answers 0.25 and at 2026-12-01 answers 0.275, the same
+two answers whichever order the passes ran in, and the trace names `A25` then `A25A`. Ten tests
+fail if the `known` bound is removed and the write-order one fails if the tie inside a date stops
+breaking on `known`.
+
+### The Metrics page draws a company's history, one line per filing
+
+**A metric is a series and the page could not show one.** It could define a formula and trace a
+single value; there was no sense of a history on it at all.
+
+`GET /api/metrics/{id}/timeline?filer=` returns every vintage and picks none — which is the point,
+because this is the page that exists to show that two filings said different things. Beside the
+points it returns **which dates each filing covers**, read off the rows naming it, and **which dates
+they disagree about**. Covering is a list of dates and not a span: nothing is inferred about the
+gaps, because two filings may cover one date and neither supersedes the other.
+
+The chart is inline SVG — the page is plain JS with nothing to compile and that does not change for
+a chart. One line per filing, so a restatement is two lines crossing a date, with that date marked;
+under it, a row per filing with the dates it covers and the disagreements picked out. The company
+is in the route, so a reload and a shared link land on the same chart.
+
+### `date` is the year a number is about, and `known` is the filing date
+
+**Two columns were both holding filing dates.** `known` was right — the day the filing became
+public. `date` was also a filing day, so there was no column for the period a number covers, and a
+fiscal year with no filing day after it had nowhere to sit.
+
+**A 10-K reports three years, not one.** Apple's 2025 10-K carries FY2023, FY2024 and FY2025; the
+2026 one carries FY2024, FY2025 and FY2026. That is six values the product could compute, and it
+stored two of them: the formula decided *which year a day belongs to* at write time, so only the
+newest year each filing reported could ever reach a row. **FY2023 and FY2024 were computed and
+thrown away.**
+
+`date` now holds the fiscal year end. The starter metric writes one row per filing per year it
+reports — six rows for those two 10-Ks, with FY2024 and FY2025 each carrying two, one per filing.
+Nothing is discarded, and which year a day belongs to became a **read**: a screen as of D takes the
+newest `date` whose `known` is on or before D.
+
+**And that opened a leak, so this closes it too.** With `date` holding a filing day, filtering a
+screen on `date` was an accidental guard — `date` and `known` were the same day for a row's first
+reporting. With `date` holding a period end, FY2025 reads as true from 2025-09-27 while the filing
+carrying it was not public until 2025-10-31, and a screen at 2025-10-01 returned a figure nobody
+could see. `metric_values` filters on both columns now, and the scaffold's `time_columns` points the
+as-of views at `known`. Three tests fail if the `known` bound is removed.
+
+**A filing reaches a metric when a row names it**, which is exact where it used to be a rule about
+nearby dates. On a corpus of two 10-Ks and two 10-Qs the 10-Ks read as having reached `net_margin`
+and the 10-Qs read as having reached nothing — which is true, and what the old guess hid: a 10-Q
+reports no full year and contributes no value.
+
+### The starter metric keeps the years a filing restates
+
+**The contract could hold every vintage and the shipped formula still wrote one row per date.**
+`net_margin` dropped the restatement twice before the key ever saw it: `row_number() … rn = 1` kept
+only the newest year each filing reported, and the ASOF join then picked one filing per date.
+
+**A 10-K reports the year before it as a comparative**, and that is where a restatement lives. The
+formula now keeps every full year a filing reports, decides *which year applies on a day* only from
+what was public by then, and emits a row for **every** filing that reported that year — so a fiscal
+year normally appears twice, once from its own 10-K and once from the next one.
+
+On a project holding two Apple 10-Ks and two 10-Qs between them, `metrics.net_margin` goes from 4
+rows to 7: every date before the 2026 10-K now carries both what was said at the time and what the
+2026 filing says about it, each with its own `document` and `known`. The two agree here — Apple did
+not restate that figure — and **both rows exist anyway**, because nothing can know in advance which
+restatement changes a number.
+
+A project holding one 10-K is unchanged: one row per date, one filing behind it.
+
+### A metric row names the filing it came from
+
+**A metric value was keyed by `(subject, date)`, so the second filing to speak about a day replaced
+the first.** A filer restates a year as a matter of routine, and the number somebody had already
+been shown was gone — which is what *data once served is never replaced automatically* refuses,
+reached through the key rather than through a job. The scaffold's own comment beside that key
+claimed the opposite was happening.
+
+A metric table now carries two more columns and a wider key:
+
+| | |
+| --- | --- |
+| `document` | the filing the value came from — the word facts and spans already use, deliberately not `source`, which on both of them means the connector that fetched the row |
+| `known` | the day that filing became public |
+| key | `(subject, date, document)`, so each filing's vintage is a key of its own and the store's `now` view keeps all of them |
+
+**`date` and `known` are two different days.** A value is *about* one and *known* from another. For
+a series dated by filing day they are the same column twice, which is why one was enough until a row
+could be restated.
+
+`define_metric` requires both columns and names both when a formula omits them. `transform_sql` —
+the wrapper every defined metric runs through — used to select exactly three columns and so dropped
+them however carefully a formula named them; it selects five now. The scaffolded `net_margin` carries
+the filing its annual figures came from, which is the one the ASOF join picked, not the one whose
+date the row sits on.
+
+`removal` takes a filing's metric rows by `document` instead of by `(subject, date)`, so removing a
+filing that was later restated no longer takes the restatement with it. A metric table with no
+`document` column falls back to the old join, which over-reports — and over-reporting what a
+removal takes is the safe direction, because the count is shown before it acts.
+
+**Not here:** the shipped `net_margin` still writes one row per date. It keeps only the newest year
+each filing reports and then picks one filing per date, so a restatement is not yet visible on the
+metric the product ships. That is its own task.
+
 ## 0.12.3 — 2026-11-14
 
 **Running the transforms used to mean running all of them over everything.** Ingest one 10-Q and

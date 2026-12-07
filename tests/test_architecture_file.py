@@ -120,7 +120,8 @@ def test_defining_a_metric_leaves_the_architecture_file_byte_identical(tmp_path:
 
         run_all(store, project, root)
         metrics.define(store, project, root, mid="spread",
-                       sql="SELECT symbol AS subject, date AS date, close AS value "
+                       sql="SELECT symbol AS subject, date AS date, close AS value, "
+                           "'prices' AS document, date AS known "
                            "FROM normalized__prices")
     finally:
         store.close()

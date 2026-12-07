@@ -621,10 +621,92 @@ async function removeFiling(accession, filer) {
 }
 
 // ---- metrics (T-04) ------------------------------------------------------------------
-async function metrics(view, [picked]) {
+// **The timeline: one line per filing, and the dates they disagree on marked.**
+// Inline SVG, drawn from the numbers the server sent. Which dates disagree is
+// the server's answer, not arithmetic here -- it is the one thing this page is
+// for, and a page working it out itself is logic above the service layer.
+//
+// A metric row says which year it is about and which filing said so, so a
+// restatement is two lines crossing one date rather than a number that changed
+// behind somebody's back.
+const PLOT = { w: 680, h: 220, l: 54, r: 14, t: 14, b: 28 };
+
+function timelineSvg(out) {
+  const pts = out.points.filter((p) => p.value !== null);
+  if (!pts.length) return `<p class="empty">No values for this company yet.</p>`;
+  const dates = [...new Set(pts.map((p) => p.date))].sort();
+  const vals = pts.map((p) => p.value);
+  const lo = Math.min(...vals), hi = Math.max(...vals);
+  const pad = (hi - lo) || Math.abs(hi) || 1;
+  const y0 = lo - pad * 0.15, y1 = hi + pad * 0.15;
+  // Not destructured as `h`: that is the escaper, and shadowing it here made
+  // every call in this function a type error.
+  const { w, l, r, t: top, b } = PLOT, H = PLOT.h;
+  // One date is one tick. The x axis is the order of the years held, not real
+  // time: a corpus with a gap in it would otherwise draw a line across nothing.
+  const x = (d) => l + (dates.length < 2 ? (w - l - r) / 2
+    : (dates.indexOf(d) * (w - l - r)) / (dates.length - 1));
+  const y = (v) => top + (H - top - b) * (1 - (v - y0) / (y1 - y0));
+
+  const byDoc = {};
+  pts.forEach((p) => (byDoc[p.document] ?? (byDoc[p.document] = [])).push(p));
+  const order = out.filings.map((f) => f.document).filter((d) => byDoc[d]);
+  const lines = order.map((doc, i) => {
+    const mine = byDoc[doc].slice().sort((a, b2) => a.date < b2.date ? -1 : 1);
+    const d = mine.map((p, j) => `${j ? "L" : "M"}${x(p.date).toFixed(1)},${y(p.value).toFixed(1)}`).join(" ");
+    const dots = mine.map((p) => `<circle cx="${x(p.date).toFixed(1)}" cy="${y(p.value).toFixed(1)}" r="3.5"><title>${h(p.date)} · ${num(p.value)} · ${h(byForm(out, doc))}, known ${h(p.known || "?")}</title></circle>`).join("");
+    return `<g class="series s${i % 4}"><path d="${d}" fill="none"/>${dots}</g>`;
+  }).join("");
+
+  const marks = out.disagree.map((d) =>
+    `<line class="split" x1="${x(d).toFixed(1)}" y1="${top}" x2="${x(d).toFixed(1)}" y2="${H - b}"><title>${h(d)}: the filings disagree</title></line>`).join("");
+  // The first and last ticks sit on the edges, so centring them runs their text
+  // off the viewBox -- which clipped the newest year's label to "2026-0".
+  const ticks = dates.map((d, i) => {
+    const at = i === 0 ? "start" : i === dates.length - 1 ? "end" : "middle";
+    return `<text class="tick" x="${x(d).toFixed(1)}" y="${H - 8}" text-anchor="${at}">${h(d.slice(0, 7))}</text>`;
+  }).join("");
+  const grid = [y1, (y0 + y1) / 2, y0].map((v) =>
+    `<line class="grid" x1="${l}" y1="${y(v).toFixed(1)}" x2="${w - r}" y2="${y(v).toFixed(1)}"/>
+     <text class="tick" x="${l - 8}" y="${(y(v) + 4).toFixed(1)}" text-anchor="end">${num(v, 3)}</text>`).join("");
+
+  return `<svg class="timeline" viewBox="0 0 ${w} ${H}" role="img"
+    aria-label="${h(out.metric)} for ${h(out.filer.ticker || out.filer.cik)}">
+    ${grid}${marks}${lines}${ticks}</svg>`;
+}
+
+// Under the chart: which dates each filing covers, read off the rows naming it.
+// Nothing is said about the gaps between them -- a span would be a guess, and
+// two filings may cover one date without either superseding the other.
+function coveredBy(out) {
+  if (!out.filings.length) return "";
+  const bad = new Set(out.disagree);
+  return `<table style="margin-top:10px"><tr><th>Filing</th><th>Filed</th><th>Covers</th></tr>
+    ${out.filings.map((f) => `<tr><td>${h(f.form || "—")} <span class="muted mono">${h(f.document)}</span></td>
+      <td class="mono">${h(f.filed || "—")}</td>
+      <td class="mono">${f.covers.map((d) => bad.has(d) ? `<span class="no">${h(d)}</span>` : h(d)).join(" · ")}</td></tr>`).join("")}
+    </table>${out.disagree.length ? `<p class="muted">Marked dates carry more than one value: two filings said different things, and both are kept.</p>` : ""}`;
+}
+
+const byForm = (out, doc) => {
+  const f = out.filings.find((x) => x.document === doc);
+  return f ? `${f.form || "filing"} filed ${f.filed || "?"}` : doc;
+};
+
+async function metrics(view, [picked], q) {
   const m = await api("/api/metrics");
   const one = m.metrics.find((x) => x.id === picked);
   if (one) one.sql = (await api(`/api/metrics/${encodeURIComponent(one.id)}/formula`).catch(() => ({}))).sql || "";
+  // The company whose history is drawn. In the route, so a reload and a link
+  // land on the same chart -- the same rule every other page follows.
+  const who = (q && q.get("filer")) || "";
+  const [seen, line] = one && who
+    ? await Promise.all([
+        api("/api/companies?limit=200").catch(() => ({ companies: [] })),
+        api(`/api/metrics/${encodeURIComponent(one.id)}/timeline?filer=${encodeURIComponent(who)}`)
+          .catch((e) => ({ unavailable: e.message })),
+      ])
+    : [await api("/api/companies?limit=200").catch(() => ({ companies: [] })), null];
   view.innerHTML = `
     <h1>Metrics</h1>
     <p class="lede">Each metric is a table filled by its formula. Define one, and trace any value back to the facts under it.</p>
@@ -636,16 +718,32 @@ async function metrics(view, [picked]) {
           <div class="row"><input name="id" placeholder="id, e.g. pe" value="${h(one?.id || "")}" required ${one ? "readonly" : ""}>
             <input name="unit" placeholder="unit" value="${h(one?.unit || "")}" size="10">
             <input name="description" placeholder="what the number means" value="${h(one?.description || "")}" style="flex:1"></div>
-          <p class="muted">SQL selecting <code>subject</code>, <code>date</code> and <code>value</code>. Name tables as <code>normalized__facts</code>.</p>
-          <textarea name="sql" placeholder="SELECT subject, date, value FROM …" required>${h(one?.sql || "")}</textarea>
+          <p class="muted">SQL selecting <code>subject</code>, <code>date</code>, <code>value</code>, <code>document</code> and <code>known</code> &mdash;
+            <code>date</code> is the day the value became true, <code>known</code> the day the filing carrying it became public.
+            Name tables as <code>normalized__facts</code>.</p>
+          <textarea name="sql" placeholder="SELECT subject, date, value, document, known FROM …" required>${h(one?.sql || "")}</textarea>
           <div class="row"><button ${lock("define_metric")}>${one ? "Replace formula" : "Define"}</button>
             ${one ? `<button type="button" class="danger" id="rm" ${lock("remove_metric")}>Remove</button>` : ""}</div>
         </form>
-        ${one ? `<div class="card"><div class="row"><b>${h(one.table)}</b><span class="muted">reads ${h(one.reads.join(", ") || "—")}</span></div>
+        ${one ? `<div class="card">
+          <div class="row"><b>History</b>
+            <form class="row" id="tl"><select name="filer">
+              <option value="">pick a company</option>
+              ${seen.companies.map((c) => `<option value="${h(c.cik)}" ${c.cik === who ? "selected" : ""}>${h(c.ticker || c.cik)}</option>`).join("")}
+            </select></form></div>
+          ${line ? (line.unavailable
+            ? `<p class="err">${h(line.unavailable)}</p>`
+            : timelineSvg(line) + coveredBy(line)) : `<p class="muted">Pick a company to see this metric's history, and which filings cover which dates.</p>`}
+        </div>
+        <div class="card"><div class="row"><b>${h(one.table)}</b><span class="muted">reads ${h(one.reads.join(", ") || "—")}</span></div>
           <form class="row" id="tr" style="margin-top:8px"><input name="company" placeholder="ticker or CIK" required><input name="as_of" type="date" required><button class="ghost">Trace a value</button></form>
           <div id="chain" class="chain"></div></div>` : ""}
       </div>
     </div>`;
+  if ($("#tl")) $("#tl").onchange = (ev) => {
+    const f = ev.target.value;
+    location.hash = `#/metrics/${encodeURIComponent(one.id)}${f ? `?filer=${encodeURIComponent(f)}` : ""}`;
+  };
   $("#def").onsubmit = async (ev) => {
     ev.preventDefault();
     const b = Object.fromEntries(new FormData(ev.target));
@@ -665,7 +763,7 @@ async function metrics(view, [picked]) {
       $("#chain").innerHTML = `
         <div><b>${num(t.value)}</b> <span class="muted">${h(t.metric)} for ${h(t.filer.ticker || t.filer.cik)} as of ${h(t.as_of)}</span></div>
         <div>computed from ${t.computed_from.map((u) => `<code>${h(u.from)}</code>`).join(", ") || "—"}</div>
-        <div>${t.filing ? `the filing: ${h(t.filing.form)} filed ${h(t.filing.filed)} <span class="muted mono">${h(t.filing.document)}</span>` : "no filing at or before that date"}</div>
+        <div>${t.filing ? `the filing it came from: ${h(t.filing.form)} filed ${h(t.filing.filed)} <span class="muted mono">${h(t.filing.document)}</span>${t.date ? ` <span class="muted">— about ${h(t.date)}, known ${h(t.known)}</span>` : ""}` : (t.value === null ? "no value on or before that date, so no filing" : "the row names no filing this corpus holds")}</div>
         ${(t.facts.facts || []).length ? `<div class="muted">The filing's tagged facts, first 20 of ${num(t.facts.total ?? t.facts.facts.length, 0)}. The metric reads <code>${h(t.computed_from.map((u) => u.from).join(", "))}</code>; which rows its formula picked is in the formula.</div>
           <table><tr><th>Concept</th><th class="num">Value</th><th>Unit</th><th>Period</th></tr>
           ${t.facts.facts.slice(0, 20).map((f) => `<tr><td class="mono">${h(f.concept)}</td><td class="num">${num(f.value)}</td><td>${h(f.unit || "")}</td><td class="mono">${h(String(f.period_end || f.period || "").slice(0, 10))}</td></tr>`).join("")}</table>` : ""}`;

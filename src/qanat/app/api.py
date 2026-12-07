@@ -465,6 +465,15 @@ def mount(app: FastAPI, workspace: Any, scope: str) -> None:
         return await call("metrics", lambda: {"id": mid,
                                               "sql": formula(s.project, s.root, mid)})
 
+    @app.get("/api/metrics/{mid}/timeline")
+    async def metric_timeline(mid: str, request: Request):  # type: ignore[no-untyped-def]
+        from qanat.catalog import timeline
+
+        who = q(request, "filer")
+        if not who:
+            return _json({"detail": "name a company: ?filer=AAPL or a CIK"}, 400)
+        return await call("metrics", lambda: timeline(s.store, s.project, mid, str(who)))
+
     @app.get("/api/metrics/{mid}/trace")
     async def trace_metric(mid: str, request: Request):  # type: ignore[no-untyped-def]
         from qanat.catalog import trace_value
@@ -473,8 +482,10 @@ def mount(app: FastAPI, workspace: Any, scope: str) -> None:
         as_of = q(request, "as_of")
         if not company or not as_of:
             return _json({"detail": "a trace needs a company and an as_of date"}, 400)
+        pinned = q(request, "version")
         return await call("metrics", lambda: trace_value(
-            s.store, s.project, mid, company, as_of))
+            s.store, s.project, mid, company, as_of,
+            None if not pinned else str(pinned)))
 
     # ---- filters and the screen -------------------------------------------------
     @app.get("/api/filters")
