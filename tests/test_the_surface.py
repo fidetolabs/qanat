@@ -289,6 +289,22 @@ PUBLISHED = ("README.md", "CONTRIBUTING.md", "CLAUDE.md",
 _BARE_INT = re.compile(r"(?<![\d.,])(\d{1,3})(?![\d.,])")
 
 
+def _scopes_named(line: str) -> list[str]:
+    """Every scope this line names, in the order it names them.
+
+    **In order, because a sentence may name several.** *"21 tools at `data`, 28
+    at `research`"* is one line publishing two counts, and reading the scopes
+    as a set loses which number went with which.
+    """
+    at: list[tuple[int, str]] = []
+    for s in mcp.SCOPES:
+        hits = [line.find(p) for p in (f"`{s}`", f"`--scope {s}`", f"--scope {s}")]
+        hits = [i for i in hits if i >= 0]
+        if hits:
+            at.append((min(hits), s))
+    return [s for _, s in sorted(at)]
+
+
 def test_the_published_scope_counts_are_the_real_ones():
     """The counts in the docs, against `tools_for`.
 
@@ -300,9 +316,19 @@ def test_the_published_scope_counts_are_the_real_ones():
     14/20/28/33 for a surface that had grown to 17/24/33/41, and the three of
     them agreeing with each other is what made it invisible.
 
-    A line counts when it names a scope in backticks and carries a bare
-    integer. That is where a count is written and nowhere else, so prose about
-    a scope is not swept in.
+    A line counts when it names a scope and carries a bare integer. That is
+    where a count is written and nowhere else, so prose about a scope is not
+    swept in.
+
+    **A line naming several scopes is held too, and it was not.** `agents.md`
+    opens with *"there are 21 tools at `data`, 28 at `research`, 39 at `full`
+    and 47 at `authoring`"* -- four published counts on one line, skipped
+    entirely because the old sweep took only lines naming exactly one scope. It
+    was free to drift while every table under it stayed right. When a line
+    names as many integers as scopes, the two are paired in the order they
+    appear, so a stale number and a swapped pair both fail; when the integers
+    do not pair up, every named scope's count has to appear somewhere on the
+    line.
     """
     truth = {s: len(mcp.tools_for(s)) for s in mcp.SCOPES}
     root = Path(__file__).parent.parent
@@ -312,18 +338,23 @@ def test_the_published_scope_counts_are_the_real_ones():
         if not path.exists():
             continue
         for n, line in enumerate(path.read_text().splitlines(), 1):
-            named = [s for s in mcp.SCOPES if f"`{s}`" in line or f"`--scope {s}`" in line
-                     or f"--scope {s}" in line]
-            if len(named) != 1:
+            named = _scopes_named(line)
+            if not named:
                 continue
             found = [int(x) for x in _BARE_INT.findall(line)]
             if not found:
                 continue
             checked += 1
-            scope = named[0]
-            if truth[scope] not in found:
-                wrong.append(f"{rel}:{n} says {found} for `{scope}`, which has "
-                             f"{truth[scope]}")
+            if len(found) == len(named):
+                for scope, said in zip(named, found):
+                    if said != truth[scope]:
+                        wrong.append(f"{rel}:{n} says {said} for `{scope}`, which "
+                                     f"has {truth[scope]}")
+            else:
+                for scope in named:
+                    if truth[scope] not in found:
+                        wrong.append(f"{rel}:{n} says {found} for `{scope}`, which "
+                                     f"has {truth[scope]}")
     assert checked >= len(mcp.SCOPES), (
         f"only {checked} lines publish a scope count; the docs stopped saying it")
     assert not wrong, "published counts disagree with the surface:\n  " + "\n  ".join(wrong)

@@ -3,7 +3,7 @@
 For how a filing becomes a number an agent can read, see [dataflow.md](dataflow.md) — the whole path, with the counts read out of the bundled example rather than estimated.
 
 The README covers adding qanat to an MCP client. These are the parts that only matter once you are
-using them. There are 33 tools at `authoring`, 28 at `full`, 20 at `research` and 14 at `data`.
+using them. There are 47 tools at `authoring`, 39 at `full`, 28 at `research` and 21 at `data`.
 
 ## Why each tool is here
 
@@ -191,17 +191,17 @@ Four scopes, nested. Each one contains the one before it, and **`full` is the de
 widest one.**
 
 ```bash
-qanat mcp --scope data         # 17 tools
-qanat mcp --scope research     # 24 tools
-qanat mcp                      # 33 tools
-qanat mcp --scope authoring    # 41 tools
+qanat mcp --scope data         # 21 tools
+qanat mcp --scope research     # 28 tools
+qanat mcp                      # 39 tools
+qanat mcp --scope authoring    # 47 tools
 ```
 
 | scope | adds | tools |
 | --- | --- | --- |
-| `data` | read the tables, list and read companies, read the documents, choose the project | `list_tables` `describe_table` `sample_table` `profile_table` `trace_table` `stale_tables` `list_metrics` `list_companies` `read_company` `list_sections` `read_section` `search_documents` `read_facts` `check_number` `list_projects` `select_project` `close_project` |
+| `data` | read the tables, list and read companies, read the documents, choose the project | `list_tables` `describe_table` `sample_table` `profile_table` `trace_table` `stale_tables` `list_metrics` `list_companies` `read_company` `list_sections` `read_section` `search_documents` `read_facts` `check_number` `read_metric_timeline` `trace_metric_value` `list_filing_progress` `list_pending_work` `list_projects` `select_project` `close_project` |
 | `research` | read the graph, find filings, screen, read the saved filters | `list_definitions` `read_script` `screen_companies` `check_coverage` `find_filings` `list_subscriptions` `list_filters` |
-| `full` | run it, ingest, and make a project | `check_project` `preview_changes` `run_project` `list_executions` `ingest_filings` `subscribe_filings` `unsubscribe_filings` `define_universe` `create_project` |
+| `full` | run it, ingest, and make a project | `check_project` `preview_changes` `run_project` `list_executions` `ingest_filings` `subscribe_filings` `unsubscribe_filings` `define_universe` `preview_filing_removal` `remove_filing` `create_project` |
 | `authoring` | define metrics, save filters, and rewire the pipeline | `define_metric` `remove_metric` `define_transform` `remove_transform` `define_ingestion` `save_filter` `remove_filter` `delete_project` |
 
 **The counts here are held by a test.** `test_the_published_scope_counts_are_the_real_ones` reads
@@ -253,14 +253,12 @@ child process, and the client is somewhere else entirely.
 
 **So the HTTP server is its own verb.** It used to be `qanat mcp --http`, and that name stopped
 describing the program: over stdio there is no port and no clock, with `--http` there was both, and
-**a flag that changes what the program is belongs in the verb.** `--mcp` and `--app` then name the
-doors it carries, and a person who only wants the pages no longer opens a tool endpoint on their
-port.
+**a flag that changes what the program is belongs in the verb.** `--mcp` names the door it carries,
+and `--schedule` the clock beside it.
 
 ```bash
 qanat serve --mcp --port 8421 --scope research --token "$QANAT_MCP_TOKEN"
 qanat serve --mcp --schedule --port 8421 --token "$QANAT_MCP_TOKEN"   # plus the clock
-qanat serve --app --scope research                                    # the pages, no /mcp
 qanat schedule --run-now                                              # the clock, serving nothing
 ```
 

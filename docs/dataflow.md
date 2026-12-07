@@ -232,10 +232,10 @@ argument, because it meant both lists at once.
 
 | Scope | Tools | Adds |
 | --- | --- | --- |
-| `data` | 17 | reads the tables as they stood on a past date, lists the companies and reads one, reads the filings, picks the project |
-| `research` | 24 | `list_definitions`, `read_script`, `screen_companies`, `check_coverage`, `find_filings`, `list_subscriptions`, `list_filters` |
-| **`full`** *(default)* | 33 | `check_project`, `preview_changes`, `run_project`, `list_executions`, `ingest_filings`, `subscribe_filings`, `unsubscribe_filings`, `define_universe`, `create_project` |
-| `authoring` | 41 | `define_metric`, `remove_metric`, `define_transform`, `remove_transform`, `define_ingestion`, `save_filter`, `remove_filter`, `delete_project` |
+| `data` | 21 | reads the tables as they stood on a past date, lists the companies and reads one, reads the filings, reads a metric's whole history with `read_metric_timeline` and checks one value with `trace_metric_value`, says what is left to do, picks the project |
+| `research` | 28 | `list_definitions`, `read_script`, `screen_companies`, `check_coverage`, `find_filings`, `list_subscriptions`, `list_filters` |
+| **`full`** *(default)* | 39 | `check_project`, `preview_changes`, `run_project`, `list_executions`, `ingest_filings`, `preview_filing_removal`, `remove_filing`, `subscribe_filings`, `unsubscribe_filings`, `define_universe`, `create_project` |
+| `authoring` | 47 | `define_metric`, `remove_metric`, `define_transform`, `remove_transform`, `define_ingestion`, `save_filter`, `remove_filter`, `delete_project` |
 
 **The nesting is the information.** A server started at `research` offers the `data` tools too, and
 nothing in a request can widen the scope the flag set at startup. The list is short because every
@@ -259,8 +259,11 @@ separate decision, not a cleanup.
 a question a tool already answers, which is a second place the behaviour can quietly differ. Running
 one prints where it went. The clock and the server are separable — `qanat schedule` is the clock,
 `qanat serve --mcp` the server, and `--schedule` puts both in one process. **`serve` names the
-program and `--mcp` / `--app` name its doors**, because `qanat mcp --http` was an HTTP server
-wearing the name of one endpoint on it.
+program and `--mcp` names its one door**, because `qanat mcp --http` was an HTTP server
+wearing the name of one endpoint on it. There was a second door, `--app`, and it is gone with the
+human-facing surface it carried: nothing outside `/mcp` answers, and what that surface held is on
+the tool surface — `read_metric_timeline`, `trace_metric_value`, `list_filing_progress`,
+`list_pending_work`, `preview_filing_removal` and `remove_filing`.
 
 Two transports, one dispatcher. `qanat mcp` speaks JSON-RPC on a pipe, which is right for one person
 on one machine and cannot be the hosted one — a request arriving at a server has nowhere to keep a
@@ -268,7 +271,7 @@ child process. `mcp_http` is MCP's Streamable HTTP transport over the same tools
 with the scope pinned at startup and a token required on a non-loopback bind. **Neither is a public
 JSON data API**, and that was refused rather than deferred.
 
-Seven of the fourteen `data` tools are the reading surface, and the rules on them are about an
+Seven of the twenty-one `data` tools are the reading surface, and the rules on them are about an
 agent's context rather than about security. `list_companies` is the index of who this project holds
 filings for, and `read_company` is the way into one: a ticker or a CIK in, that filer's filings with
 each one's sections, lengths and boundary rules out, **and no document bodies** — the response does
@@ -285,8 +288,8 @@ about which is right.
 agent. The product has two ways of knowing a number, with different reliability, and `check_number`
 is the only test a reading has.
 
-No tool computes a metric, a rank or a verdict. Those are transforms in the engine, reached through `run`
-and `screen`. The reading surface reads, and your agent is the screen.
+No tool computes a metric, a rank or a verdict. Those are transforms in the engine, reached through
+`run_project` and `screen_companies`. The reading surface reads, and your agent is the screen.
 
 ## What this does not cover
 

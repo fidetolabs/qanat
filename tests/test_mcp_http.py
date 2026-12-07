@@ -175,11 +175,12 @@ def test_a_batch_is_answered_as_a_batch(tmp_path: Path):
     assert {m["id"] for m in body} == {1, 2}
 
 
-# ---------------------------------------------------------------- the doors
+# ---------------------------------------------------------------- the one door
 #
-# `qanat serve --mcp --app` is one program with two doors, and either one may be
-# left off. These hold the half of that which is not "does the page load": that a
-# door nobody asked for is **not on the port**.
+# There were two, and `--app` -- the pages and a JSON API at `/` -- went with the
+# pages. What is held here is the half of A3 a route can answer: **nothing
+# outside `/mcp` is on the port at all**, so no second surface can disagree with
+# the tools.
 
 
 def _doors(tmp_path: Path, doors) -> TestClient:
@@ -188,46 +189,25 @@ def _doors(tmp_path: Path, doors) -> TestClient:
     return TestClient(app, headers={"Host": "127.0.0.1"})
 
 
-def test_the_app_door_alone_puts_nothing_at_mcp(tmp_path: Path):
-    """A person who wanted a browser did not ask for a tool endpoint on their
-    port. `--app` used to be a flag on `qanat mcp`, where there was no way to
-    take `/mcp` off at all."""
-    c = _doors(tmp_path, ("app",))
-    try:
-        assert c.get("/").status_code == 200
-        assert c.get("/api/health").status_code == 200
-        assert c.get("/mcp").status_code == 404
-        assert c.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}).status_code == 404
-    finally:
-        c.app.state.qanat_session.close()
-
-
-def test_the_mcp_door_alone_puts_nothing_at_the_pages(tmp_path: Path):
+def test_nothing_outside_mcp_answers(tmp_path: Path):
+    """The pages, their assets and every `/api` route are gone -- not refused by
+    a scope or an auth check, which could be relaxed, but absent from the app."""
     c = _doors(tmp_path, ("mcp",))
     try:
         assert c.get("/mcp").status_code == 405      # the spec's answer, not a 404
-        assert c.get("/").status_code == 404
-        assert c.get("/api/health").status_code == 404
+        assert c.get("/health").status_code == 200   # the server answering for itself
+        for path in ("/", "/static/app.js", "/static/app.css", "/api/health",
+                     "/api/tables", "/api/pending", "/api/metrics", "/api/projects"):
+            assert c.get(path).status_code == 404, path
+        assert c.post("/api/run", json={"pending": True}).status_code == 404
+        assert c.delete("/api/filings/A25").status_code == 404
     finally:
         c.app.state.qanat_session.close()
 
 
-def test_both_doors_do_not_care_which_order_they_were_named(tmp_path: Path):
-    """One arrangement, one spelling: `--mcp --app` and `--app --mcp` are the
-    same server, so neither can mean something the other does not."""
-    for order in (("mcp", "app"), ("app", "mcp")):
-        c = _doors(tmp_path, order)
-        try:
-            assert c.get("/").status_code == 200
-            assert c.get("/mcp").status_code == 405
-            assert c.app.state.doors == order
-        finally:
-            c.app.state.qanat_session.close()
-
-
-def test_a_server_with_no_door_is_refused(tmp_path: Path):
-    """Serving nothing is not a default. The CLI says this in words; here it is
-    a programming error, because nothing but the CLI builds one."""
+def test_the_only_door_is_still_a_flag_and_not_the_default(tmp_path: Path):
+    """One door left is not the same as no flag. A server built without it
+    carries nothing at `/mcp`, so the route is mounted rather than assumed."""
     write_project(tmp_path, "demo")
     with pytest.raises(ValueError, match="at least one door"):
         create_app(str(tmp_path), "research", doors=())
@@ -248,12 +228,38 @@ def test_mcp_refuses_the_flags_that_became_a_verb():
     assert main(["mcp", "--schedule"]) == 2
 
 
-def test_serve_with_no_door_names_both(capsys):
+def test_serve_with_no_door_names_the_one_there_is(capsys):
     from qanat.cli import main
 
     assert main(["serve"]) == 2
     said = capsys.readouterr().err
-    assert "--mcp" in said and "--app" in said
+    assert "--mcp" in said and "--schedule" in said
+    assert "--app" not in said, "the flag is gone; it must not be offered"
+
+
+def test_serve_does_not_take_the_app_flag_any_more(capsys):
+    """**Unrecognised, not inverted.** There is no `--no-app` and no `qanat app`
+    -- and argparse's own `unrecognized arguments: --app` says nothing about
+    what is left, so the refusal names the doors that remain."""
+    from qanat.cli import main
+
+    with pytest.raises(SystemExit) as exit:
+        main(["serve", "--app"])
+    assert exit.value.code == 2
+    said = capsys.readouterr().err
+    assert "unrecognized arguments: --app" in said
+    assert "--mcp" in said and "--schedule" in said
+
+
+def test_serve_help_does_not_promise_a_browser(capsys):
+    from qanat.cli import build_parser
+
+    for parser in (build_parser(),):
+        text = parser.format_help()
+        assert "--app" not in text
+    serve = build_parser()._subparsers._group_actions[0].choices["serve"]   # type: ignore[union-attr]
+    text = serve.format_help()
+    assert "--app" not in text and "browser" not in text and "pages" not in text
 
 
 def test_serve_is_not_a_removed_command_any_more():

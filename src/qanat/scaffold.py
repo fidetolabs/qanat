@@ -420,6 +420,15 @@ which is why the file holding your notes is not one of them.
     qanat mcp        # serve this project to your agent
     qanat schedule   # fire every schedule on its clock, serving nothing
 
+**One door: your agent.** Qanat is an MCP server and nothing else -- there is
+no interface to open and no URL to visit. Point an MCP client at this folder
+(`claude mcp add qanat -- qanat mcp`, or whatever your client's equivalent is)
+and ask it. `read_metric_timeline` gives a metric's whole history, one row per
+filing per date, and names the dates two filings disagree about;
+`trace_metric_value` takes one value back to the filing it came from;
+`list_filing_progress` and `list_pending_work` say how far each filing has got
+and what is left to do.
+
 Nothing is on a clock yet. A cadence is a `job_schedules:` row pointing at a
 definition by id, and `subscribe_filings` writes one for you -- so asking for
 one company daily does not rewrite the selection somebody else's weekly poll
