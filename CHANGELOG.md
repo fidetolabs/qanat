@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.13.0 — 2026-12-08
 
 ### Qanat asks for a name and an address, and asks again when it is gone
 
