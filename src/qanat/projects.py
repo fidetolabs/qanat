@@ -120,6 +120,36 @@ def _placeholder(ua: str) -> bool:
     return address.split()[-1].strip("'\"<>") in _PLACEHOLDER_LOCALS if address else False
 
 
+def contact_refusal(user_agent: str | None) -> str | None:
+    """Why this contact cannot be sent to the SEC, as a sentence, or None.
+
+    **One check, wherever the contact arrives from.** A contact can be written
+    into `jobs.yaml` as `options.user_agent`, set in the project's own settings
+    by `set_sec_contact`, or exported as `SEC_USER_AGENT` in the shell, and all
+    three end up in the same `User-Agent` header. There was a check at the
+    writer's door and a different, weaker one at the connector's -- the
+    connector asked only for an `@` -- so `your name you@example.com`, the
+    placeholder the tool refuses, went out to EDGAR when it arrived through the
+    shell. Two checks that can disagree is the shape this module exists to
+    prevent, so this is the only one, and both doors call it.
+
+    **It says what is wrong rather than raising**, because the two doors raise
+    different classes and the connector names the job it is refusing.
+    """
+    ua = (user_agent or "").strip()
+    if not ua:
+        return ("There is no contact there to set, and the SEC requires one on every request. "
+                f"Give a name and an email address, like {CONTACT_EXAMPLE}.")
+    if "@" not in ua:
+        return (f"The contact '{ua}' carries no email address. The SEC asks for one so it can "
+                f"contact whoever is making the requests: {CONTACT_EXAMPLE}.")
+    if _placeholder(ua):
+        return (f"The contact '{ua}' is a placeholder, and the SEC would be handed it instead of "
+                f"a person. Give the name and address of whoever is pulling, like "
+                f"{CONTACT_EXAMPLE}.")
+    return None
+
+
 def save_user_agent(root: Path, user_agent: str) -> dict[str, Any]:
     """Set the contact the SEC connector sends for this project.
 
@@ -128,23 +158,15 @@ def save_user_agent(root: Path, user_agent: str) -> dict[str, Any]:
 
     **Refused here, not when EDGAR answers.** A contact with nothing in it, no
     address in it, or a placeholder where the person should be costs one call
-    now; sent, it costs the address a 403 and a wait. There is no clearing an
-    empty string: the line is deleted by hand, which is the only caller who
-    would ever want to.
+    now; sent, it costs the address a 403 and a wait. The refusal itself is
+    `contact_refusal` above, which the SEC connector calls on whatever it
+    resolved -- so a placeholder is refused identically whichever door it came
+    through. There is no clearing an empty string: the line is deleted by hand,
+    which is the only caller who would ever want to.
     """
     ua = (user_agent or "").strip()
-    if not ua:
-        raise ProjectsError(
-            "There is no contact there to set, and the SEC requires one on every request. "
-            f"Give a name and an email address, like {CONTACT_EXAMPLE}.")
-    if "@" not in ua:
-        raise ProjectsError(
-            f"The contact '{ua}' carries no email address. The SEC asks for one so it can contact "
-            f"whoever is making the requests: {CONTACT_EXAMPLE}.")
-    if _placeholder(ua):
-        raise ProjectsError(
-            f"The contact '{ua}' is a placeholder, and the SEC would be handed it instead of a "
-            f"person. Give the name and address of whoever is pulling, like {CONTACT_EXAMPLE}.")
+    if (why := contact_refusal(ua)) is not None:
+        raise ProjectsError(why)
     path = _local(root) / SETTINGS_FILE
     got = _read_yaml(path)
     got["user_agent"] = ua
@@ -651,5 +673,5 @@ class Workspace:
 
 
 __all__ = ["CONTACT_EXAMPLE", "SERVER", "Opened", "ProjectsError", "Workspace",
-           "created_at", "default_home", "last_updated", "missing_contact", "project_env",
-           "save_user_agent", "settings", "stamp"]
+           "contact_refusal", "created_at", "default_home", "last_updated", "missing_contact",
+           "project_env", "save_user_agent", "settings", "stamp"]

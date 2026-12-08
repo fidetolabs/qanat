@@ -104,8 +104,13 @@ def user_agent(job: IngestionJobDefinition, root: Path | None = None) -> str:
     written as `${SEC_USER_AGENT}`, because the point of a per-project contact is
     that two projects can send two. The shell is the fallback for a project that
     has none, which is what a scaffolded project is.
+
+    **Whatever it resolves to is held against `projects.contact_refusal`**, the
+    one check, rather than against a weaker copy here. This door used to ask only
+    for an `@`, so the placeholder `set_sec_contact` refuses reached EDGAR when
+    it was exported in the shell instead of set by the tool.
     """
-    from qanat.projects import project_env
+    from qanat.projects import contact_refusal, project_env
 
     missing: set[str] = set()
     mine = project_env(root)
@@ -129,11 +134,8 @@ def user_agent(job: IngestionJobDefinition, root: Path | None = None) -> str:
             ".qanat/settings.yaml. A project without one falls back to SEC_USER_AGENT in "
             "the environment, and options.user_agent in jobs.yaml overrides both."
         )
-    if "@" not in ua:
-        raise ValueError(
-            f"ingestion job '{job.id}': user_agent '{ua}' carries no email address. "
-            "The SEC asks for one so it can contact whoever is making the requests."
-        )
+    if (why := contact_refusal(ua)) is not None:
+        raise ValueError(f"ingestion job '{job.id}': {why}")
     return ua
 
 

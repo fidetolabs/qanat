@@ -55,7 +55,7 @@ your risk.
 
 ```bash
 uv tool install qanat-fdtl                 # or: pip install qanat-fdtl
-export SEC_USER_AGENT="your name you@example.com"
+export SEC_USER_AGENT="Jane Doe jane@example.com"   # ← your own name and address
 qanat init my-research --demo && cd my-research
 claude mcp add qanat -- qanat mcp --scope research
 ```
@@ -64,6 +64,13 @@ The demo pulls a few real 10-K filings from EDGAR and reads the numbers out of
 them, in under a minute. No API key and no account: the SEC only wants a
 contact address. Any MCP client works, with `qanat mcp` as the command and the
 project folder as its working directory.
+
+**Put your own name and address in that line.** EDGAR refuses an anonymous
+request and keeps the contact of whoever it answers, and Qanat refuses a
+placeholder wherever the contact arrives from -- the shell included -- so
+`your name you@example.com` is not a value that gets you a filing. Without the
+`--demo` there is nothing to export: ask your agent for `set_sec_contact` and
+it records a name and an email address in the project itself.
 
 ## Using it
 

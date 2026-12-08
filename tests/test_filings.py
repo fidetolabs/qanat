@@ -21,7 +21,7 @@ from qanat import filings
 from qanat.models import IngestionJobDefinition, Project
 from qanat.store import Store
 
-UA = "qanat tests nobody@example.com"
+UA = "qanat tests qa@example.com"
 
 TICKERS = {
     "0": {"cik_str": 320193, "ticker": "AAPL", "title": "Apple Inc."},
@@ -574,7 +574,7 @@ def a_written_project(root: Path) -> tuple[Project, Store]:
               companies: [AAPL]
               form: 10-K
               years: 1
-              user_agent: qanat tests nobody@example.com
+              user_agent: qanat tests qa@example.com
               cache: ./data/documents
         corpus:
           documents: raw.documents

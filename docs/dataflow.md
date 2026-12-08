@@ -65,8 +65,10 @@ The inline block of that JSON caps at 1,000 filings, so a company that files oft
 10-Ks into the paginated pages under `filings.files`. Walmart is one. Those pages are followed.
 
 No API key. The SEC refuses requests with no contact in the `User-Agent`, which is why
-`SEC_USER_AGENT` has no default. Bodies are cached under `data/documents`, so a second run touches
-the network only to look for filings it has not seen.
+`SEC_USER_AGENT` has no default — and whatever names a contact, `options.user_agent`, the project's
+settings or the shell, is held against `projects.contact_refusal` before the request: one check, so
+a placeholder cannot get in by the door the other one was not watching. Bodies are cached under
+`data/documents`, so a second run touches the network only to look for filings it has not seen.
 
 ## 2 · Land
 

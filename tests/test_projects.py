@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,7 @@ from qanat.projects import (
     SERVER,
     ProjectsError,
     Workspace,
+    contact_refusal,
     project_env,
     save_user_agent,
 )
@@ -565,6 +567,77 @@ def test_the_refusal_an_agent_meets_names_the_tool_that_fixes_it(tmp_path: Path,
     with pytest.raises(ValueError, match="set_sec_contact") as raised:
         user_agent(job, home / "a")
     assert "settings page" not in str(raised.value), "the page that said this is deleted"
+
+
+def test_one_function_checks_the_contact_whichever_door_it_came_through(tmp_path: Path,
+                                                                       monkeypatch):
+    """**A1: both doors call `contact_refusal`, and there is no second copy.**
+
+    `save_user_agent` is where a tool writes a contact; `connectors.sec.user_agent`
+    is what builds the header, and it asked only for an `@` -- so the three
+    strings the tool refuses were refused at one door and sent at the other.
+    Each is now refused in the same words through either, and the connector's
+    own copy of the check is gone.
+    """
+    from qanat.connectors.sec import user_agent
+    from qanat.models import IngestionJobDefinition
+
+    monkeypatch.delenv("SEC_USER_AGENT", raising=False)
+    home = tmp_path / "home"
+    Workspace(home).create("a")
+    root = home / "a"
+
+    for bad in ("your name you@example.com", "just a name", "   "):
+        with pytest.raises(ProjectsError) as at_the_writer:
+            save_user_agent(root, bad)
+        job = IngestionJobDefinition(id="filings", to=["raw.documents"], connector="sec",
+                                     options={"companies": ["AAPL"], "user_agent": bad})
+        if bad.strip():                 # an empty option is an absent one: that is T-02's asking
+            with pytest.raises(ValueError) as at_the_connector:
+                user_agent(job, root)
+            assert str(at_the_writer.value) in str(at_the_connector.value), \
+                f"{bad!r} is refused in two different sentences"
+        assert contact_refusal(bad) == str(at_the_writer.value)
+
+    source = (Path(__file__).resolve().parent.parent
+              / "src" / "qanat" / "connectors" / "sec.py").read_text()
+    assert '"@" not in ua' not in source, \
+        "the connector kept a second check, which is how the two came to disagree"
+
+
+def test_nothing_tells_a_reader_to_export_a_contact_qanat_refuses(tmp_path: Path):
+    """**A2: what the documents hand out is what works.**
+
+    `README.md` told a reader to export `your name you@example.com`, which is
+    the exact string `set_sec_contact` refuses, and the scaffolded project's own
+    README said it too -- so the person pasting it was the one who found out.
+    Every literal `SEC_USER_AGENT=` in the repository's prose and in a freshly
+    scaffolded project is held against the one check here, including the one the
+    scaffold writes, so a document cannot drift back into offering a placeholder.
+    """
+    from qanat.scaffold import write_project
+
+    assert contact_refusal("your name you@example.com") is not None, \
+        "if this string were accepted the scan below would prove nothing"
+
+    repo = Path(__file__).resolve().parent.parent
+    fresh = tmp_path / "fresh"
+    write_project(fresh, "fresh")
+    looked = [repo / "README.md", *(repo / "docs").glob("*.md"),
+              *(repo / "examples").rglob("*.md"), *(repo / "src").rglob("*.py"),
+              *fresh.rglob("*")]
+    assigned = re.compile(r"""SEC_USER_AGENT=["']([^"'$]+)["']""")
+
+    offered: list[tuple[str, str]] = []
+    for p in looked:
+        if not p.is_file():
+            continue
+        offered += [(p.name, value)
+                    for value in assigned.findall(p.read_text(errors="ignore"))]
+    assert offered, "nothing was scanned, so nothing was shown"
+    refused = [(where, value) for where, value in offered
+               if contact_refusal(value) is not None]
+    assert refused == [], f"these tell a reader to export a contact Qanat refuses: {refused}"
 
 
 # ---- the command line -----------------------------------------------------------------
