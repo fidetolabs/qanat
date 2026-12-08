@@ -938,7 +938,9 @@ def test_no_sec_request_goes_out_of_find_filings_without_a_contact(project, monk
     asked: list[str] = []
     monkeypatch.setattr(filings.httpx, "Client",
                         lambda *a, **kw: asked.append("opened") or None)
-    with pytest.raises(ValueError, match="no contact"):
+    # The refusal is the asking now -- "EDGAR refuses an anonymous request" is
+    # `projects.ASKING`'s own reason, said wherever the contact is missing.
+    with pytest.raises(ValueError, match="EDGAR refuses an anonymous request"):
         filings.find(store, p, ["AAPL"])
     assert asked == [], "a client was opened before the contact was checked"
 

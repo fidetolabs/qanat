@@ -80,6 +80,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import textwrap
 from pathlib import Path
 
 from qanat import __version__
@@ -160,6 +161,7 @@ def _say_it_moved(argv: list[str]) -> int | None:
 
 # ------------------------------------------------------------------------ init
 def cmd_init(args) -> int:
+    from qanat.projects import missing_contact
     from qanat.scaffold import write_project
 
     target = Path(args.directory).resolve()
@@ -171,6 +173,15 @@ def cmd_init(args) -> int:
         return 1
     for p in written:
         print(f"  {c('+', G)} {p.relative_to(target)}")
+
+    # **The asking, before anything needs the answer.** This is the first moment
+    # anybody is looking at a new project, and the demo below is about to want a
+    # contact -- so the question is here rather than in the failure.
+    if (ask := missing_contact(target)) is not None:
+        print()
+        wrapped = textwrap.fill(ask, width=78, initial_indent=" " * 8,
+                                subsequent_indent=" " * 8)
+        print(f"  {c('asks', Y)}{wrapped[6:]}")
 
     if not args.demo:
         print()

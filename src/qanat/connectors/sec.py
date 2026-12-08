@@ -110,7 +110,7 @@ def user_agent(job: IngestionJobDefinition, root: Path | None = None) -> str:
     for an `@`, so the placeholder `set_sec_contact` refuses reached EDGAR when
     it was exported in the shell instead of set by the tool.
     """
-    from qanat.projects import contact_refusal, project_env
+    from qanat.projects import asking, contact_refusal, project_env
 
     missing: set[str] = set()
     mine = project_env(root)
@@ -119,21 +119,13 @@ def user_agent(job: IngestionJobDefinition, root: Path | None = None) -> str:
     if missing:
         raise ValueError(
             f"ingestion job '{job.id}': user_agent names {', '.join(sorted(missing))}, "
-            "which is not set, so this job carries no contact and the SEC refuses a "
-            "request without one. Call set_sec_contact with a name and an email address, "
-            "like 'Jane Doe jane@example.com' -- it writes the project's own "
-            ".qanat/settings.yaml, which this option reads before the environment. Or "
-            "export the variable."
+            f"which is not set. {asking()}"
         )
     if not ua:
-        raise ValueError(
-            f"ingestion job '{job.id}': the SEC refuses requests with no contact in the "
-            "User-Agent, so this is refused before the request rather than after. Call "
-            "set_sec_contact with a name and an email address, like "
-            "'Jane Doe jane@example.com' -- it writes the project's own "
-            ".qanat/settings.yaml. A project without one falls back to SEC_USER_AGENT in "
-            "the environment, and options.user_agent in jobs.yaml overrides both."
-        )
+        # Not a message of its own: a project with no contact is asked the same
+        # question here as on the way in, so deleting the contact and running an
+        # ingest is answered rather than failing obscurely.
+        raise ValueError(f"ingestion job '{job.id}': {asking()}")
     if (why := contact_refusal(ua)) is not None:
         raise ValueError(f"ingestion job '{job.id}': {why}")
     return ua

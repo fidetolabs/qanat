@@ -208,6 +208,15 @@ qanat mcp --scope authoring    # 48 tools
 them out of this file, `dataflow.md` and the README and compares each against `tools_for`, so a
 tool added at any rung fails the suite rather than leaving three documents disagreeing.
 
+**A project with no SEC contact asks you for one, at every rung.** EDGAR refuses an anonymous
+request, so a tool call on a project that has no contact comes back with a `sec_contact_needed`
+field beside its answer — on the `data` reads as much as on `check_project`, because an agent
+connected at `data` or `research` cannot see `check_project` at all and would otherwise meet the
+absence as a refused ingest. It is a question addressed to the person you are working for: ask them
+for a name and an email address and call `set_sec_contact`. Nothing is remembered about having
+asked, so a contact deleted by hand brings the question straight back, and a project that has one
+is silent.
+
 **Why `authoring` is above the default.** The pipeline from a filing to a metric is the same in
 every project, so nobody screening filings needs the tools that change it — and carrying them means
 an agent can change it by accident. Defining a metric sits there too, for a different reason: a

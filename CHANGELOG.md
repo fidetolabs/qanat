@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+### Qanat asks for a name and an address, and asks again when it is gone
+
+**A tool that can set a contact is not the same as being asked for one.** `set_sec_contact` closed
+the hole the deleted pages left, and it still only answered an agent that already knew to call it.
+A project with no contact said so from `check_project` — a `full` tool, so an agent connected at
+`data` or `research` never saw it and met the absence as a refused ingest, which is the one place
+the author's instruction says it must not be met.
+
+**The asking is one sentence, in one place, and it is a question.** `projects.ASKING` is it:
+*"Who is pulling these filings? EDGAR refuses an anonymous request and keeps the contact of whoever
+it answers, so ask the person you are working for to give a name and an email address, like 'Jane
+Doe jane@example.com', then call set_sec_contact to record it in this project."* Qanat cannot talk
+to a person and the agent can, so it is phrased to be repeated as it stands, and it leads with what
+is needed and why rather than with `SEC_USER_AGENT` and a path — those follow, because a variable an
+agent cannot export into its own parent is the fallback and the fallback is not the lead. Three
+callers say it and none of them has its own wording: `qanat init`, every tool call, and the SEC
+connector when the contact it needed is not there.
+
+**It arrives on the way in.** `qanat init` prints it under the files it wrote, before the `--demo`
+ingest that is about to want one. Every tool call on a contactless project carries it back as
+`sec_contact_needed` beside the answer — the read-only `data` reads included, which is the half
+`check_project` could not reach.
+
+**Nothing is stored about having asked.** The asking is derived from the contact being absent, on
+every call, so deleting the line out of `.qanat/settings.yaml` — the plain-text file the contact is
+written in so that a person can — brings the question straight back with no flag to go stale and no
+cache to clear. A project that has a contact is silent, at every scope and whether the contact is
+its own or the shell's, and a test says so: a warning on every call is noise an agent learns to
+ignore, and that would cost more than the question is worth.
+
 ### One check on the contact, wherever it arrives from
 
 **A placeholder could still reach EDGAR, through the shell.** `set_sec_contact` refused
