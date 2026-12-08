@@ -1559,6 +1559,7 @@ def _dispatch(session: Session | None, msg: dict, tools: list[dict],
     every answer names the project it came from.
     """
     mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
+    from qanat.projects import missing_contact
 
     if method == "initialize":
         asked = params.get("protocolVersion")
@@ -1614,6 +1615,16 @@ def _dispatch(session: Session | None, msg: dict, tools: list[dict],
             if session is None:
                 raise ToolError(_no_project(home))
             out = entry["handler"](session, args)
+            # **The asking, on the way in.** A project with no SEC contact is
+            # asked for one on every tool call it answers -- the read-only reads
+            # a `data` or `research` agent reaches for first included, because
+            # `check_project` is a `full` tool and those callers never see it.
+            # Derived from the absence and nothing else: no flag is written, so
+            # deleting the contact by hand brings the question straight back and
+            # a project that has one is silent.
+            if (ask := missing_contact(getattr(session, "root", None))) is not None:
+                out = ({**out, "sec_contact_needed": ask} if isinstance(out, dict)
+                       else {"result": out, "sec_contact_needed": ask})
             if home is not None and not home.workspace.pinned:
                 # Every answer names where it landed, so a person reading along
                 # sees which project a write went into.

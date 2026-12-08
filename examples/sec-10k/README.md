@@ -17,7 +17,9 @@ which group it is asking about.
 
 ```bash
 pip install 'qanat-fdtl[prices]'                    # the prices extra brings yfinance
-export SEC_USER_AGENT="your name you@example.com"   # the SEC refuses anonymous requests
+export SEC_USER_AGENT="Jane Doe jane@example.com"   # ← your own: EDGAR refuses an
+                                                    # anonymous request, and Qanat
+                                                    # refuses a placeholder
 qanat check
 qanat schedule --run-now   # about ten minutes the first time, seconds after that
 ```

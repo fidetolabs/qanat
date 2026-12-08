@@ -120,6 +120,71 @@ def _placeholder(ua: str) -> bool:
     return address.split()[-1].strip("'\"<>") in _PLACEHOLDER_LOCALS if address else False
 
 
+#: The question Qanat puts in front of the agent when nothing would give the SEC
+#: a contact. **One sentence in one place**, because it is said from three --
+#: `qanat init`'s own output, every tool call on a contactless project, and the
+#: SEC connector's refusal -- and three wordings would be three answers to one
+#: question.
+#:
+#: **It is addressed to a person, through the agent.** Qanat cannot ask anybody
+#: anything; the agent can, so this is phrased to be repeated as it stands. It
+#: leads with what is needed and why, and not with `SEC_USER_AGENT` or a path:
+#: a variable an agent cannot export into its own parent is the fallback, and
+#: the fallback is not the lead.
+ASKING = ("Who is pulling these filings? EDGAR refuses an anonymous request and keeps the "
+          "contact of whoever it answers, so ask the person you are working for to give a "
+          f"name and an email address, like {CONTACT_EXAMPLE}, then call set_sec_contact "
+          "to record it in this project.")
+
+#: Said after the asking and never instead of it: where the contact lands, and
+#: the shell variable a project with none falls back to.
+ASKING_FALLBACK = ("Until one is set, find_filings and ingest_filings are refused. "
+                   f"set_sec_contact writes the project's own {LOCAL_DIR}/{SETTINGS_FILE}, "
+                   "which a person can open and correct by hand; a contact exported as "
+                   "SEC_USER_AGENT in the shell answers too.")
+
+
+def asking() -> str:
+    """The question and then the fallback, in that order, as one thing to say.
+
+    Every caller that has to ask says this -- `qanat init`, every tool call on a
+    contactless project, and the SEC connector when the contact it needed is not
+    there -- so the person on the other end of the agent is asked once, in one
+    wording, however they arrived at it.
+    """
+    return f"{ASKING} {ASKING_FALLBACK}"
+
+
+def contact_refusal(user_agent: str | None) -> str | None:
+    """Why this contact cannot be sent to the SEC, as a sentence, or None.
+
+    **One check, wherever the contact arrives from.** A contact can be written
+    into `jobs.yaml` as `options.user_agent`, set in the project's own settings
+    by `set_sec_contact`, or exported as `SEC_USER_AGENT` in the shell, and all
+    three end up in the same `User-Agent` header. There was a check at the
+    writer's door and a different, weaker one at the connector's -- the
+    connector asked only for an `@` -- so `your name you@example.com`, the
+    placeholder the tool refuses, went out to EDGAR when it arrived through the
+    shell. Two checks that can disagree is the shape this module exists to
+    prevent, so this is the only one, and both doors call it.
+
+    **It says what is wrong rather than raising**, because the two doors raise
+    different classes and the connector names the job it is refusing.
+    """
+    ua = (user_agent or "").strip()
+    if not ua:
+        return ("There is no contact there to set, and the SEC requires one on every request. "
+                f"Give a name and an email address, like {CONTACT_EXAMPLE}.")
+    if "@" not in ua:
+        return (f"The contact '{ua}' carries no email address. The SEC asks for one so it can "
+                f"contact whoever is making the requests: {CONTACT_EXAMPLE}.")
+    if _placeholder(ua):
+        return (f"The contact '{ua}' is a placeholder, and the SEC would be handed it instead of "
+                f"a person. Give the name and address of whoever is pulling, like "
+                f"{CONTACT_EXAMPLE}.")
+    return None
+
+
 def save_user_agent(root: Path, user_agent: str) -> dict[str, Any]:
     """Set the contact the SEC connector sends for this project.
 
@@ -128,23 +193,15 @@ def save_user_agent(root: Path, user_agent: str) -> dict[str, Any]:
 
     **Refused here, not when EDGAR answers.** A contact with nothing in it, no
     address in it, or a placeholder where the person should be costs one call
-    now; sent, it costs the address a 403 and a wait. There is no clearing an
-    empty string: the line is deleted by hand, which is the only caller who
-    would ever want to.
+    now; sent, it costs the address a 403 and a wait. The refusal itself is
+    `contact_refusal` above, which the SEC connector calls on whatever it
+    resolved -- so a placeholder is refused identically whichever door it came
+    through. There is no clearing an empty string: the line is deleted by hand,
+    which is the only caller who would ever want to.
     """
     ua = (user_agent or "").strip()
-    if not ua:
-        raise ProjectsError(
-            "There is no contact there to set, and the SEC requires one on every request. "
-            f"Give a name and an email address, like {CONTACT_EXAMPLE}.")
-    if "@" not in ua:
-        raise ProjectsError(
-            f"The contact '{ua}' carries no email address. The SEC asks for one so it can contact "
-            f"whoever is making the requests: {CONTACT_EXAMPLE}.")
-    if _placeholder(ua):
-        raise ProjectsError(
-            f"The contact '{ua}' is a placeholder, and the SEC would be handed it instead of a "
-            f"person. Give the name and address of whoever is pulling, like {CONTACT_EXAMPLE}.")
+    if (why := contact_refusal(ua)) is not None:
+        raise ProjectsError(why)
     path = _local(root) / SETTINGS_FILE
     got = _read_yaml(path)
     got["user_agent"] = ua
@@ -153,21 +210,26 @@ def save_user_agent(root: Path, user_agent: str) -> dict[str, Any]:
 
 
 def missing_contact(root: Path | None) -> str | None:
-    """The sentence to say when nothing would give the SEC a contact, else None.
+    """The asking, when nothing would give the SEC a contact. Else None.
 
-    **Said by `check_project`**, which an agent calls before it runs anything, so
-    a project that cannot reach EDGAR says so there rather than on the first
-    request -- and it names the tool that fixes it, because an environment
-    variable and a file path are advice an agent cannot take.
+    **This is the asking, not a warning.** It is `ASKING` above, said the same
+    way wherever the absence turns up: `qanat init`'s own output, every tool
+    call on a contactless project -- the read-only ones a `data` or `research`
+    agent reaches for first included -- and `check_project`. An agent cannot
+    export a variable into its own parent, so the question is put where it
+    cannot be missed and phrased so the agent can repeat it to a person.
+
+    **Nothing is stored about having asked.** The asking is derived from the
+    contact being absent, here, on every call: delete the line out of
+    `.qanat/settings.yaml` and the next call asks again, with no flag to go
+    stale and no cache to clear. A project that has one is silent, because a
+    warning on every call is noise an agent learns to ignore.
     """
     if root is None:
         return None
     if settings(Path(root)).get("user_agent") or os.environ.get("SEC_USER_AGENT"):
         return None
-    return ("This project has no SEC contact, and EDGAR refuses an anonymous request: "
-            "find_filings and ingest_filings are refused until one is set. Call "
-            f"set_sec_contact with a name and an email address, like {CONTACT_EXAMPLE} -- "
-            f"it writes the project's own {LOCAL_DIR}/{SETTINGS_FILE}.")
+    return asking()
 
 
 def project_env(root: Path | None) -> dict[str, str]:
@@ -650,6 +712,7 @@ class Workspace:
     #: onto the same write is the drift this module exists to prevent.
 
 
-__all__ = ["CONTACT_EXAMPLE", "SERVER", "Opened", "ProjectsError", "Workspace",
-           "created_at", "default_home", "last_updated", "missing_contact", "project_env",
-           "save_user_agent", "settings", "stamp"]
+__all__ = ["ASKING", "ASKING_FALLBACK", "CONTACT_EXAMPLE", "SERVER", "Opened", "ProjectsError",
+           "Workspace", "asking", "contact_refusal", "created_at", "default_home",
+           "last_updated", "missing_contact", "project_env", "save_user_agent", "settings",
+           "stamp"]

@@ -18,7 +18,10 @@ import pytest
 from qanat.connectors import sec
 from qanat.models import IngestionJobDefinition
 
-UA = "qanat tests nobody@example.com"
+#: The suite's own contact. It read `nobody@example.com` until the one check
+#: landed, and `nobody` is a placeholder local -- so the contact the tests sent
+#: was one `set_sec_contact` would have refused. One check, these tests included.
+UA = "qanat tests qa@example.com"
 
 TICKERS = {"0": {"cik_str": 320193, "ticker": "AAPL", "title": "Apple Inc."}}
 
@@ -118,6 +121,31 @@ def test_an_unset_environment_variable_says_which_one(tmp_path: Path, monkeypatc
     s = source(user_agent="${SEC_CONTACT}")
     with pytest.raises(ValueError, match="SEC_CONTACT"):
         sec.fetch(s, tmp_path)
+
+
+def test_a_placeholder_exported_in_the_shell_is_refused_before_any_request(
+        tmp_path: Path, monkeypatch, patched):
+    """**A1: a placeholder cannot reach EDGAR by any door.**
+
+    `set_sec_contact` refuses `your name you@example.com`. The shell used to get
+    it past this door, which asked only for an `@` -- and that string is what
+    the README told a reader to export. One function checks now, so the sentence
+    here is the sentence the tool gives, and the stubbed EDGAR is asked nothing
+    at all: the refusal is before the request, not after a 403.
+    """
+    from qanat.projects import ProjectsError, save_user_agent
+
+    seen = patched([filing("0000320193-25-000079", "2025-10-31", "2025-09-27")])
+    monkeypatch.setenv("SEC_USER_AGENT", "your name you@example.com")
+    s = IngestionJobDefinition(id="filings", to=["raw.documents"], connector="sec",
+                               options={"companies": ["AAPL"], "years": 1})
+    with pytest.raises(ValueError, match="placeholder") as refused:
+        sec.fetch(s, tmp_path)
+    with pytest.raises(ProjectsError) as at_the_tool:
+        save_user_agent(tmp_path, "your name you@example.com")
+    assert str(at_the_tool.value) in str(refused.value), \
+        "the same string is refused in two different sentences"
+    assert seen == [], "a refused contact still went to EDGAR"
 
 
 def test_the_environment_variable_is_used_when_the_option_is_absent(tmp_path, monkeypatch, patched):

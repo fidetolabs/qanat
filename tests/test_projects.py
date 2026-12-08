@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,7 @@ from qanat.projects import (
     SERVER,
     ProjectsError,
     Workspace,
+    contact_refusal,
     project_env,
     save_user_agent,
 )
@@ -512,15 +514,17 @@ def test_setting_a_contact_is_a_write_and_a_reader_cannot_make_it(tmp_path: Path
 
 
 def test_a_project_with_no_contact_says_so_before_the_request_fails(tmp_path: Path, monkeypatch):
-    """**A5: the absence is met at a tool an agent already calls.**
+    """**A3: the absence is met on the way in, at the tools an agent calls first.**
 
-    `check_project` is the call before a run, and a project that cannot reach
-    EDGAR says so there -- naming `set_sec_contact`, because an environment
-    variable and a file path are advice an agent cannot take. The shell's
-    contact is a contact, so a project falling back to it is not warned about.
+    It used to be met at `check_project` alone, which is a `full` tool -- so an
+    agent connected at `data` or `research` never saw it and found out when
+    EDGAR refused the first request. The asking rides on every project tool's
+    answer now, the read-only ones included, and it reads as a question a person
+    can be asked rather than a stack of advice: no environment variable and no
+    file path before the question itself.
     """
     from qanat import mcp
-    from qanat.projects import missing_contact
+    from qanat.projects import ASKING, missing_contact
 
     home = tmp_path / "home"
     Workspace(home).create("a")
@@ -528,27 +532,150 @@ def test_a_project_with_no_contact_says_so_before_the_request_fails(tmp_path: Pa
 
     monkeypatch.delenv("SEC_USER_AGENT", raising=False)
     said = missing_contact(root)
-    assert said and "set_sec_contact" in said and "no SEC contact" in said
+    assert said and said.startswith(ASKING), "the asking leads, the fallback follows"
+    assert said.startswith("Who is pulling these filings?"), "it reads as a question"
+    assert "set_sec_contact" in said, "and it names what records the answer"
+    lead = said[:len(ASKING)]
+    for fallback in ("SEC_USER_AGENT", ".qanat/settings.yaml"):
+        assert fallback not in lead, f"{fallback} is the fallback, and the fallback is not the lead"
+        assert fallback in said, f"{fallback} is still said, after the question"
 
     session = mcp.Session(str(root))
     try:
-        out = mcp._dispatch(
+        # The read-only tools an agent reaches for first, at the narrowest scope
+        # there is -- `check_project` is not among them and never was.
+        for scope, name, args in (("data", "list_tables", {}),
+                                  ("data", "list_metrics", {}),
+                                  ("data", "list_pending_work", {}),
+                                  ("research", "list_definitions", {}),
+                                  ("research", "check_coverage", {}),
+                                  ("full", "check_project", {})):
+            out = mcp._dispatch(
+                session, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                          "params": {"name": name, "arguments": args}},
+                mcp.tools_for(scope))
+            body = json.loads(out["result"]["content"][0]["text"])
+            assert body.get("sec_contact_needed") == said, \
+                f"{name} at --scope {scope} did not ask"
+        warned = json.loads(mcp._dispatch(
             session, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                       "params": {"name": "check_project", "arguments": {}}},
-            mcp.tools_for("full"))
-        warned = json.loads(out["result"]["content"][0]["text"])["warnings"]
+            mcp.tools_for("full"))["result"]["content"][0]["text"])["warnings"]
         assert any("set_sec_contact" in w for w in warned)
-
-        save_user_agent(root, "Fideto dev@fidetolabs.com")
-        assert missing_contact(root) is None
-        out = mcp._dispatch(
-            session, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                      "params": {"name": "check_project", "arguments": {}}},
-            mcp.tools_for("full"))
-        warned = json.loads(out["result"]["content"][0]["text"])["warnings"]
-        assert not any("set_sec_contact" in w for w in warned)
     finally:
         session.close()
+
+
+def test_a_project_that_loses_its_contact_asks_again(tmp_path: Path, monkeypatch):
+    """**A4: delete the line and the next call asks again, with nothing to clear.**
+
+    Nothing is stored about having asked: the asking is derived from the contact
+    being absent, so a hand-edited settings file -- the thing the contact is
+    deliberately written in plain text for -- cannot leave a stale flag behind.
+    """
+    from qanat import mcp
+
+    home = tmp_path / "home"
+    Workspace(home).create("a")
+    root = home / "a"
+    monkeypatch.delenv("SEC_USER_AGENT", raising=False)
+    save_user_agent(root, "fideto fidetolabs@gmail.com")
+
+    def asked() -> str | None:
+        session = mcp.Session(str(root))
+        try:
+            out = mcp._dispatch(
+                session, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                          "params": {"name": "list_tables", "arguments": {}}},
+                mcp.tools_for("data"))
+        finally:
+            session.close()
+        return json.loads(out["result"]["content"][0]["text"]).get("sec_contact_needed")
+
+    assert asked() is None, "a project with a contact is silent"
+    settings_file = root / ".qanat" / "settings.yaml"
+    assert "user_agent" in settings_file.read_text()
+    settings_file.write_text("{}\n")                 # the line, deleted by hand
+    assert asked() is not None, "the contact is gone and nothing asked for it again"
+
+    # And the door that reaches EDGAR asks the same question rather than failing
+    # on something an agent cannot read.
+    from qanat.connectors.sec import user_agent
+    from qanat.models import IngestionJobDefinition
+
+    job = IngestionJobDefinition(id="filings", to=["raw.documents"], connector="sec",
+                                 options={"companies": ["AAPL"],
+                                          "user_agent": "${SEC_USER_AGENT}"})
+    with pytest.raises(ValueError, match="Who is pulling these filings"):
+        user_agent(job, root)
+
+
+def test_a_project_with_a_working_contact_never_asks(tmp_path: Path, monkeypatch):
+    """**A5: asking does not become nagging.**
+
+    A warning on every call is noise an agent learns to ignore, so a project
+    that can reach EDGAR says nothing about contacts at all -- through every
+    scope, and whether the contact is the project's own or the shell's.
+    """
+    from qanat import mcp
+
+    home = tmp_path / "home"
+    Workspace(home).create("a")
+    root = home / "a"
+    monkeypatch.delenv("SEC_USER_AGENT", raising=False)
+    save_user_agent(root, "fideto fidetolabs@gmail.com")
+
+    session = mcp.Session(str(root))
+    try:
+        for scope, name in (("data", "list_tables"), ("data", "list_metrics"),
+                            ("data", "list_pending_work"),
+                            ("research", "list_definitions"),
+                            ("research", "check_coverage"), ("full", "check_project")):
+            out = mcp._dispatch(
+                session, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                          "params": {"name": name, "arguments": {}}},
+                mcp.tools_for(scope))
+            told = out["result"]["content"][0]["text"]
+            assert "sec_contact_needed" not in told, f"{name} nagged a project that is set up"
+            assert "set_sec_contact" not in told, f"{name} nagged a project that is set up"
+        # The shell's contact is a contact too: a project falling back to it is
+        # not asked either.
+        (root / ".qanat" / "settings.yaml").write_text("{}\n")
+        monkeypatch.setenv("SEC_USER_AGENT", "fideto fidetolabs@gmail.com")
+        out = mcp._dispatch(
+            session, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                      "params": {"name": "list_tables", "arguments": {}}},
+            mcp.tools_for("data"))
+        assert "sec_contact_needed" not in out["result"]["content"][0]["text"]
+    finally:
+        session.close()
+
+
+def test_a_new_project_asks_for_a_contact_in_its_own_output(tmp_path: Path, monkeypatch, capsys):
+    """**A3 at the other door: `qanat init` asks before anything needs it.**
+
+    `init` runs before a project exists, so it is the first thing a new user
+    meets -- and with `--demo` the ingest that needs a contact is seconds away.
+    """
+    from types import SimpleNamespace
+
+    from qanat.cli import cmd_init
+    from qanat.projects import ASKING
+
+    monkeypatch.delenv("SEC_USER_AGENT", raising=False)
+    target = tmp_path / "fresh"
+    assert cmd_init(SimpleNamespace(directory=str(target), name=None, force=False,
+                                   store=None, demo=False)) == 0
+    said = capsys.readouterr().out
+    assert "asks" in said, "the asking is labelled as one"
+    # Wrapped across the terminal, so it is read back the way it is printed.
+    assert " ".join(said.split()).count(" ".join(ASKING.split())) == 1
+
+    # And a project that has one is not asked again on the way in.
+    save_user_agent(target, "fideto fidetolabs@gmail.com")
+    assert cmd_init(SimpleNamespace(directory=str(target), name=None, force=True,
+                                   store=None, demo=False)) == 0
+    assert "Who is pulling" not in capsys.readouterr().out
 
 
 def test_the_refusal_an_agent_meets_names_the_tool_that_fixes_it(tmp_path: Path, monkeypatch):
@@ -565,6 +692,77 @@ def test_the_refusal_an_agent_meets_names_the_tool_that_fixes_it(tmp_path: Path,
     with pytest.raises(ValueError, match="set_sec_contact") as raised:
         user_agent(job, home / "a")
     assert "settings page" not in str(raised.value), "the page that said this is deleted"
+
+
+def test_one_function_checks_the_contact_whichever_door_it_came_through(tmp_path: Path,
+                                                                       monkeypatch):
+    """**A1: both doors call `contact_refusal`, and there is no second copy.**
+
+    `save_user_agent` is where a tool writes a contact; `connectors.sec.user_agent`
+    is what builds the header, and it asked only for an `@` -- so the three
+    strings the tool refuses were refused at one door and sent at the other.
+    Each is now refused in the same words through either, and the connector's
+    own copy of the check is gone.
+    """
+    from qanat.connectors.sec import user_agent
+    from qanat.models import IngestionJobDefinition
+
+    monkeypatch.delenv("SEC_USER_AGENT", raising=False)
+    home = tmp_path / "home"
+    Workspace(home).create("a")
+    root = home / "a"
+
+    for bad in ("your name you@example.com", "just a name", "   "):
+        with pytest.raises(ProjectsError) as at_the_writer:
+            save_user_agent(root, bad)
+        job = IngestionJobDefinition(id="filings", to=["raw.documents"], connector="sec",
+                                     options={"companies": ["AAPL"], "user_agent": bad})
+        if bad.strip():                 # an empty option is an absent one: that is T-02's asking
+            with pytest.raises(ValueError) as at_the_connector:
+                user_agent(job, root)
+            assert str(at_the_writer.value) in str(at_the_connector.value), \
+                f"{bad!r} is refused in two different sentences"
+        assert contact_refusal(bad) == str(at_the_writer.value)
+
+    source = (Path(__file__).resolve().parent.parent
+              / "src" / "qanat" / "connectors" / "sec.py").read_text()
+    assert '"@" not in ua' not in source, \
+        "the connector kept a second check, which is how the two came to disagree"
+
+
+def test_nothing_tells_a_reader_to_export_a_contact_qanat_refuses(tmp_path: Path):
+    """**A2: what the documents hand out is what works.**
+
+    `README.md` told a reader to export `your name you@example.com`, which is
+    the exact string `set_sec_contact` refuses, and the scaffolded project's own
+    README said it too -- so the person pasting it was the one who found out.
+    Every literal `SEC_USER_AGENT=` in the repository's prose and in a freshly
+    scaffolded project is held against the one check here, including the one the
+    scaffold writes, so a document cannot drift back into offering a placeholder.
+    """
+    from qanat.scaffold import write_project
+
+    assert contact_refusal("your name you@example.com") is not None, \
+        "if this string were accepted the scan below would prove nothing"
+
+    repo = Path(__file__).resolve().parent.parent
+    fresh = tmp_path / "fresh"
+    write_project(fresh, "fresh")
+    looked = [repo / "README.md", *(repo / "docs").glob("*.md"),
+              *(repo / "examples").rglob("*.md"), *(repo / "src").rglob("*.py"),
+              *fresh.rglob("*")]
+    assigned = re.compile(r"""SEC_USER_AGENT=["']([^"'$]+)["']""")
+
+    offered: list[tuple[str, str]] = []
+    for p in looked:
+        if not p.is_file():
+            continue
+        offered += [(p.name, value)
+                    for value in assigned.findall(p.read_text(errors="ignore"))]
+    assert offered, "nothing was scanned, so nothing was shown"
+    refused = [(where, value) for where, value in offered
+               if contact_refusal(value) is not None]
+    assert refused == [], f"these tell a reader to export a contact Qanat refuses: {refused}"
 
 
 # ---- the command line -----------------------------------------------------------------

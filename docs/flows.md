@@ -103,7 +103,7 @@ screening filings needs to change it.
 | compute a table from other tables | `define_transform` | authoring | a `transform_job_definition`, and a `job_schedule` if a cron was given |
 | drop one | `remove_transform` | authoring | the definition, and the cadences over it |
 | name a basket of symbols once | `define_universe` | full | a csv under `./universes/`, which a connector's `from_universe` reads |
-| hold the project against the contract | `check_project` | full | — reads nothing but the files, and says so when the project has no SEC contact: the absence is met here rather than at the first request |
+| hold the project against the contract | `check_project` | full | — reads nothing but the files, and repeats the asking when the project has no SEC contact. The asking itself does not wait for this call: it rides on every tool's answer as `sec_contact_needed`, including the `data` reads, because an agent connected below `full` never gets here |
 | see what would change if the files were applied, and act on it | `preview_changes` | full | drops orphan tables and applies retention, behind a flag, after listing both |
 | run the graph, or one definition | `run_project` | full | opens a job and an execution per definition |
 

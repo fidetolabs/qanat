@@ -201,7 +201,7 @@ def test_a_row_landed_by_ingest_filings_names_an_execution(tmp_path: Path, monke
             options:
               companies: [AAPL]
               form: 10-K
-              user_agent: qanat tests nobody@example.com
+              user_agent: qanat tests qa@example.com
               cache: ./data/documents
         corpus:
           documents: raw.documents

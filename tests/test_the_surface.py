@@ -91,6 +91,8 @@ def test_every_flow_names_a_tool_that_exists():
         "transform_job_definition", "job_schedule", "ingestion_job_schedule",
         "data", "research", "full", "authoring", "universe", "me", "save",
         "define", "from_universe", "time_columns", "job_timeout",
+        # the field the asking rides back on, not a tool
+        "sec_contact_needed",
     }
     stray = sorted(n for n in named - have - not_tools if "_" in n)
     assert not stray, f"the flows name tools that do not exist: {stray}"

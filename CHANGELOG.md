@@ -1,6 +1,67 @@
 # Changelog
 
-## Unreleased
+## 0.13.0 — 2026-12-08
+
+### Qanat asks for a name and an address, and asks again when it is gone
+
+**A tool that can set a contact is not the same as being asked for one.** `set_sec_contact` closed
+the hole the deleted pages left, and it still only answered an agent that already knew to call it.
+A project with no contact said so from `check_project` — a `full` tool, so an agent connected at
+`data` or `research` never saw it and met the absence as a refused ingest, which is the one place
+the author's instruction says it must not be met.
+
+**The asking is one sentence, in one place, and it is a question.** `projects.ASKING` is it:
+*"Who is pulling these filings? EDGAR refuses an anonymous request and keeps the contact of whoever
+it answers, so ask the person you are working for to give a name and an email address, like 'Jane
+Doe jane@example.com', then call set_sec_contact to record it in this project."* Qanat cannot talk
+to a person and the agent can, so it is phrased to be repeated as it stands, and it leads with what
+is needed and why rather than with `SEC_USER_AGENT` and a path — those follow, because a variable an
+agent cannot export into its own parent is the fallback and the fallback is not the lead. Three
+callers say it and none of them has its own wording: `qanat init`, every tool call, and the SEC
+connector when the contact it needed is not there.
+
+**It arrives on the way in.** `qanat init` prints it under the files it wrote, before the `--demo`
+ingest that is about to want one. Every tool call on a contactless project carries it back as
+`sec_contact_needed` beside the answer — the read-only `data` reads included, which is the half
+`check_project` could not reach.
+
+**Nothing is stored about having asked.** The asking is derived from the contact being absent, on
+every call, so deleting the line out of `.qanat/settings.yaml` — the plain-text file the contact is
+written in so that a person can — brings the question straight back with no flag to go stale and no
+cache to clear. A project that has a contact is silent, at every scope and whether the contact is
+its own or the shell's, and a test says so: a warning on every call is noise an agent learns to
+ignore, and that would cost more than the question is worth.
+
+### One check on the contact, wherever it arrives from
+
+**A placeholder could still reach EDGAR, through the shell.** `set_sec_contact` refused
+`your name you@example.com` and `connectors/sec.user_agent` — the function that actually builds the
+`User-Agent` header — accepted anything with an `@` in it, so the string the tool turned down went
+out to the SEC when it was exported instead of set. Worse, that string was the one `README.md` told
+a reader to export, and the scaffolded project's README said it too: the person pasting the
+documented line was the one who found out it was refused, and only at the door that bothered to
+look.
+
+**`projects.contact_refusal` is the one check now, and both doors call it.** It says what is wrong
+with a contact as a sentence rather than raising, because the two doors raise different classes and
+the connector names the job it is refusing — so an empty value, a name with no address and a
+placeholder come back in the same words whether they arrived in `jobs.yaml`, in the project's own
+settings, or out of the shell. The connector's weaker copy is deleted rather than kept beside it;
+two checks that can disagree is what produced this hole and `projects.py` exists to prevent it. The
+refusal stays before the request, where it costs one call instead of a blocked address.
+
+**Nothing offers a string Qanat refuses any more.** The repository README, the scaffolded project's
+README and the `sec-10k` example each say to put your own name and address in the line, and say why:
+EDGAR refuses an anonymous request and keeps the contact of whoever it answers. Which line is
+offered is no longer a matter of somebody remembering —
+`test_nothing_tells_a_reader_to_export_a_contact_qanat_refuses` reads every literal
+`SEC_USER_AGENT=` in the prose, in `src`, and in a project scaffolded on the spot, and holds each
+one against the same check a tool call goes through.
+
+**The suite's own contact was one of them.** The tests sent `qanat tests nobody@example.com`, and
+`nobody` is a placeholder local — refused the moment the connector started using the one check. It
+reads `qanat tests qa@example.com`, which is the point of having one check rather than a document's
+promise.
 
 ### A tool sets the project's SEC contact, and a project with none says so first
 

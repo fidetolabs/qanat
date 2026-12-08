@@ -415,8 +415,14 @@ read out of it.
 and a tool that re-dumps a file cannot keep the comments somebody put in it --
 which is why the file holding your notes is not one of them.
 
-    export SEC_USER_AGENT="your name you@example.com"    # or ask your agent
-                                                         # for set_sec_contact
+    export SEC_USER_AGENT="Jane Doe jane@example.com"   # your own name and
+                                                        # address, or ask your
+                                                        # agent for set_sec_contact
+
+**A placeholder is refused wherever it comes from.** EDGAR refuses an anonymous
+request and keeps the contact of whoever it answers, so `your name
+you@example.com` is turned down here the same way it is turned down when a tool
+tries to set it -- there is one check and the shell goes through it too.
 
     qanat check      # does the pipeline obey the stage contract?
     qanat mcp        # serve this project to your agent
