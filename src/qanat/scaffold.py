@@ -96,7 +96,8 @@ ingestion_job_definitions:
       form: 10-K
       years: 2
       # The SEC refuses requests that carry no contact. Put yours here, or
-      # export SEC_USER_AGENT and leave this line alone.
+      # ask your agent for set_sec_contact, or export SEC_USER_AGENT -- this
+      # line reads the project's own contact before the shell's variable.
       user_agent: ${SEC_USER_AGENT}
       cache: ./data/documents
 
@@ -414,7 +415,8 @@ read out of it.
 and a tool that re-dumps a file cannot keep the comments somebody put in it --
 which is why the file holding your notes is not one of them.
 
-    export SEC_USER_AGENT="your name you@example.com"
+    export SEC_USER_AGENT="your name you@example.com"    # or ask your agent
+                                                         # for set_sec_contact
 
     qanat check      # does the pipeline obey the stage contract?
     qanat mcp        # serve this project to your agent

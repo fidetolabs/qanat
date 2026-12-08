@@ -202,21 +202,33 @@ def test_sample_table_honours_as_of(tmp_path: Path):
     session.close()
 
 
-def test_check_is_not_cli_only(tmp_path: Path):
-    """Parity: the tool answers exactly what the contract check answers.
+def test_check_is_not_cli_only(tmp_path: Path, monkeypatch):
+    """Parity: the tool answers the contract check, plus the one thing it cannot see.
 
     This used to compare MCP against a second HTTP surface. There is one door
     now, so the thing worth comparing against is the function underneath -- which
     is what that surface was calling too.
+
+    **The contact is not in the contract.** `validate` reads the project's files
+    and a contact is not one of them, so the missing-contact warning is added by
+    the tool. Everything else is the function's answer, unaltered.
     """
     from qanat.project import validate
+    from qanat.projects import missing_contact
 
+    monkeypatch.setenv("SEC_USER_AGENT", "Shell shell@example.com")
     session = _session(tmp_path)
     rep = validate(session.project, session.root)
     over_mcp = _call(session, "check_project")
 
+    assert missing_contact(session.root) is None, "the shell's contact is a contact"
     assert over_mcp == {"ok": rep.ok, "errors": rep.errors, "warnings": rep.warnings}
     assert over_mcp["ok"] is True
+
+    monkeypatch.delenv("SEC_USER_AGENT")
+    said = _call(session, "check_project")["warnings"]
+    assert said[:len(rep.warnings)] == rep.warnings
+    assert "set_sec_contact" in said[-1], "the warning names the tool that fixes it"
     session.close()
 
 

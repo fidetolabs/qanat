@@ -2,6 +2,53 @@
 
 ## Unreleased
 
+### A tool sets the project's SEC contact, and a project with none says so first
+
+**EDGAR answers nobody anonymous, and until now nothing on the surface could answer it.**
+`PUT /api/projects/{name}/settings` was the only caller of `Workspace.set_user_agent` and it went
+with the pages, which left an agent handed a fresh project unable to make it ingest: the ways in
+were `SEC_USER_AGENT` in the shell or a line typed by hand into `.qanat/settings.yaml`, and an agent
+can do neither. `list_projects` reported a contact that nothing wrote.
+
+**`set_sec_contact` is that tool, at `full`.** One verb and its object: it takes a name and an email
+address, writes them into the project's own `.qanat/settings.yaml` in plain text — the same line a
+hand edit would go in, no new table, because a contact is configuration and not a fact — and
+reports the path it wrote so the author can open and correct it. It is a project write, not a home
+one: over stdio there is no home folder and the one project is the one the session is already in,
+which is also why the two `Workspace` methods that took a project by name are deleted rather than
+given a caller. A second entry onto the same write is the drift `projects.py` exists to prevent.
+`full` is the rung ingesting lives on, and a server handed out at `data` or `research` reads this
+corpus without getting to change whose name the next request carries.
+
+**A contact that cannot work is refused when it is set.** An empty string, a name with no address
+and an obvious placeholder are each refused with a sentence showing a usable one. The refusal costs
+one call; the same string sent costs the address a block, and EDGAR treats `your name
+you@example.com` exactly as it treats nobody. The placeholder check reads the part before the `@`
+and not the domain — every example in this repository writes `jane@example.com`, and a real person
+at a real domain is the whole point.
+
+**Nothing about precedence moved.** A definition's own literal `options.user_agent` is above the
+project's setting, which is above `SEC_USER_AGENT` in the shell — including through the
+`${SEC_USER_AGENT}` the scaffold writes, which `project_env` answers before the environment does, so
+two projects can send two contacts. That order was true before this and is now said in a test named
+after it rather than left to be worked out from `expand`.
+
+**The absence is visible from a tool an agent already calls, and the refusal names the tool.**
+`check_project` is the call before a run, and a project with no contact anywhere is warned about
+there instead of discovered when EDGAR refuses the first request. The connector's refusals used to
+name the settings page — on a deleted surface — and then an environment variable and a file path,
+which is advice an agent cannot take, because it cannot export a variable into its own parent. They
+name `set_sec_contact` now.
+
+**`test_setting_a_contact_never_touches_the_project_files` is replaced, not kept.** It passed because
+nothing called the function, and read as *nothing on disk is touched* it is wrong the moment a tool
+exists — the contact has to land where a hand edit would go. What it was holding is narrower and
+still true: the tool-owned files are not rewritten and the store is never opened, which
+`test_a_tool_sets_the_contact_and_writes_only_its_own_small_file` now says about the tool that does
+it. Its caller assertion would also have gone on passing while its own note had become false, since
+`save_user_agent(` does not contain `set_user_agent(`; the new one names the single caller instead of
+asserting there is none. The surface is 21/28/40/48 tools across the four scopes.
+
 ### The pages, their JSON API and the `--app` door are deleted
 
 **1,735 lines of application and 861 of its tests.** `src/qanat/app/api.py` (588), `static/app.js`

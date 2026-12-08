@@ -91,25 +91,83 @@ def settings(root: Path) -> dict[str, Any]:
     return _read_yaml(root / LOCAL_DIR / SETTINGS_FILE)
 
 
+#: What a usable contact looks like, said the same way everywhere one is asked
+#: for -- here, in the tool's own description and in the connector's refusal.
+CONTACT_EXAMPLE = "'Jane Doe jane@example.com'"
+
+#: The local parts a scaffold, a README or a hurried agent leaves behind. **The
+#: domain is not the tell:** every document here writes `jane@example.com`, and a
+#: contact at a real domain is exactly what the SEC wants, so what is read is the
+#: part before the `@`.
+_PLACEHOLDER_LOCALS = frozenset({
+    "you", "your", "yourname", "your_name", "your.name", "name", "firstname",
+    "user", "username", "someone", "somebody", "anyone", "anonymous", "email",
+    "me", "myself", "test", "tester", "foo", "bar", "baz", "example", "sample",
+    "changeme", "placeholder", "todo", "tbd", "xxx", "none", "nobody",
+})
+
+#: Said in the whole string rather than in the address: the scaffold's own
+#: `your name you@example.com`, an unexpanded `${VAR}`, an `<angle bracket>`.
+_PLACEHOLDER_WORDS = ("your name", "your-name", "yourname", "changeme", "change me",
+                      "todo", "tbd", "placeholder", "<", ">", "${")
+
+
+def _placeholder(ua: str) -> bool:
+    low = ua.lower()
+    if any(word in low for word in _PLACEHOLDER_WORDS):
+        return True
+    address = low.rpartition("@")[0]
+    return address.split()[-1].strip("'\"<>") in _PLACEHOLDER_LOCALS if address else False
+
+
 def save_user_agent(root: Path, user_agent: str) -> dict[str, Any]:
-    """Set the contact the SEC connector sends for this project, or clear it.
+    """Set the contact the SEC connector sends for this project.
 
     **Kept out of `qanat.yaml` and `jobs.yaml`.** A save there rewrites every
     tool-owned file and has dropped a field before; this is its own small file.
+
+    **Refused here, not when EDGAR answers.** A contact with nothing in it, no
+    address in it, or a placeholder where the person should be costs one call
+    now; sent, it costs the address a 403 and a wait. There is no clearing an
+    empty string: the line is deleted by hand, which is the only caller who
+    would ever want to.
     """
     ua = (user_agent or "").strip()
-    if ua and "@" not in ua:
+    if not ua:
+        raise ProjectsError(
+            "There is no contact there to set, and the SEC requires one on every request. "
+            f"Give a name and an email address, like {CONTACT_EXAMPLE}.")
+    if "@" not in ua:
         raise ProjectsError(
             f"The contact '{ua}' carries no email address. The SEC asks for one so it can contact "
-            "whoever is making the requests: 'Jane Doe jane@example.com'.")
+            f"whoever is making the requests: {CONTACT_EXAMPLE}.")
+    if _placeholder(ua):
+        raise ProjectsError(
+            f"The contact '{ua}' is a placeholder, and the SEC would be handed it instead of a "
+            f"person. Give the name and address of whoever is pulling, like {CONTACT_EXAMPLE}.")
     path = _local(root) / SETTINGS_FILE
     got = _read_yaml(path)
-    if ua:
-        got["user_agent"] = ua
-    else:
-        got.pop("user_agent", None)
+    got["user_agent"] = ua
     _write_yaml(path, got)
-    return {"user_agent": got.get("user_agent")}
+    return {"user_agent": got["user_agent"], "wrote": str(path)}
+
+
+def missing_contact(root: Path | None) -> str | None:
+    """The sentence to say when nothing would give the SEC a contact, else None.
+
+    **Said by `check_project`**, which an agent calls before it runs anything, so
+    a project that cannot reach EDGAR says so there rather than on the first
+    request -- and it names the tool that fixes it, because an environment
+    variable and a file path are advice an agent cannot take.
+    """
+    if root is None:
+        return None
+    if settings(Path(root)).get("user_agent") or os.environ.get("SEC_USER_AGENT"):
+        return None
+    return ("This project has no SEC contact, and EDGAR refuses an anonymous request: "
+            "find_filings and ingest_filings are refused until one is set. Call "
+            f"set_sec_contact with a name and an email address, like {CONTACT_EXAMPLE} -- "
+            f"it writes the project's own {LOCAL_DIR}/{SETTINGS_FILE}.")
 
 
 def project_env(root: Path | None) -> dict[str, str]:
@@ -583,24 +641,15 @@ class Workspace:
                 "filters": filters}
 
     # ---- the SEC contact ---------------------------------------------------------
-    #: **No tool writes this.** `list_projects` reports a project's contact and
-    #: nothing on the MCP surface sets it -- the settings route on the deleted
-    #: door was the only caller of `set_user_agent`, and it is gone. Until a tool exists, a
-    #: contact is `SEC_USER_AGENT` in the environment or a line written by hand
-    #: into the project's own `.qanat/settings.yaml`. Kept here, with no caller,
-    #: because the behaviour is real and the gap is the thing to fix.
-    def user_agent(self, name: str) -> dict[str, Any]:
-        root = self._need(name)
-        return {"project": name, "user_agent": settings(root).get("user_agent"),
-                "shell": os.environ.get("SEC_USER_AGENT")}
-
-    def set_user_agent(self, name: str, user_agent: str) -> dict[str, Any]:
-        root = self._need(name)
-        out = save_user_agent(root, user_agent)
-        stamp(root)
-        return {"project": name, **out}
+    #: **A contact is set in the project, not in the home folder.** `set_sec_contact`
+    #: writes the selected project's own settings through `save_user_agent` above,
+    #: and `describe` reads it back into every list. There were two methods here
+    #: that took a project by name -- the shape the deleted settings route needed,
+    #: and the shape a tool cannot use, because over stdio there is no home folder
+    #: and the one project is the one the session is already in. A second entry
+    #: onto the same write is the drift this module exists to prevent.
 
 
-__all__ = ["SERVER", "Opened", "ProjectsError", "Workspace",
-           "created_at", "default_home", "last_updated", "project_env", "save_user_agent", "settings",
-           "stamp"]
+__all__ = ["CONTACT_EXAMPLE", "SERVER", "Opened", "ProjectsError", "Workspace",
+           "created_at", "default_home", "last_updated", "missing_contact", "project_env",
+           "save_user_agent", "settings", "stamp"]

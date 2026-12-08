@@ -23,8 +23,9 @@ def expand(value: Any, missing: set[str] | None = None,
            extra: dict[str, str] | None = None) -> Any:
     """Replace `${NAME}` from `extra` first, then the environment.
 
-    `extra` is the project's own values -- its SEC contact, set on the settings
-    page -- which win over the shell's, so two projects can send two.
+    `extra` is the project's own values -- its SEC contact, which
+    `set_sec_contact` writes -- and they win over the shell's, so two projects
+    can send two.
 
     An unset name used to become an empty string, which produced `Illegal header
     value b'Bearer '`, or a request sent with a blank API key, or the actively wrong
