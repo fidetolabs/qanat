@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### An append that cannot carry a column says so
+
+**`sql_append` — the path every SQL metric takes — silently dropped a column the transform had
+just started selecting.** It read the column list off the TABLE, selected only those names out of
+the incoming query, and then compared the narrowed rows against the stored ones with `EXCEPT`: so a
+transform edited to carry `document` and `known` found nothing new, wrote nothing, and the pass
+reported `ok` with the table unchanged. That made the remedy the source-column refusal names —
+"rebuild the table from a transform that carries the column" — fail silently unless the old table
+was dropped first.
+
+`Store.write` already refused both directions on its own two append paths. This third one now
+raises the same way, naming the new column(s), the missing one(s), what the table holds, and that
+an append cannot widen a table. Held by `tests/test_append_cannot_drop_a_column.py` over both store
+kinds, and by the end-to-end reproduction from the issue: thin `metrics.net_margin` to
+`subject · date · value`, run the starter transform, and the pass now fails instead of answering
+`ok` with `rows=0`. Removing the check fails exactly those two tests.
+
+Closes `fdtl-kb/issues/an-append-writes-a-new-column-into-a-void.md`. The issue's second half — a
+person told to rebuild one metric table has no CLI or MCP verb that drops it, since `store.drop` is
+reachable only through `plan(prune=true)` — is **not** fixed here and is filed separately.
+
 ## 0.13.0 — 2026-12-08
 
 ### Qanat asks for a name and an address, and asks again when it is gone

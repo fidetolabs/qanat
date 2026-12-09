@@ -623,9 +623,13 @@ def test_rebuilding_the_table_makes_it_readable_again(filled):
 
     **And the remedy is the one the refusal gives, including the awkward half.**
     The old table has to go before the pass runs: a keyed transform writes
-    `append`, and an append into a three-column table drops the two new columns
-    on the way in -- so running the pass over the narrow table leaves it narrow
-    and still refused. The refusal says so.
+    `append`, and an append cannot add a column a table does not have.
+
+    That used to be **silent** -- the pass reported `ok`, the two new columns were
+    dropped on the way in, and the read stayed refused with nothing saying the
+    rebuild had not taken
+    (`fdtl-kb/issues/an-append-writes-a-new-column-into-a-void.md`). The pass now
+    fails and names the columns, which is what tells somebody to drop the table.
     """
     from qanat.screen import ScreenError, metric_values
 
@@ -634,8 +638,10 @@ def test_rebuilding_the_table_makes_it_readable_again(filled):
     with pytest.raises(ScreenError):
         metric_values(store, project, "net_margin", "2026-01-01")
 
-    # A pass over the table as it stands does not widen it.
-    assert run_definition(store, project, root, "net_margin").ok
+    # A pass over the table as it stands cannot widen it, and says so.
+    refused = run_definition(store, project, root, "net_margin")
+    assert not refused.ok
+    assert "document" in (refused.error or "") and "known" in (refused.error or "")
     with pytest.raises(ScreenError, match="cannot name the filing"):
         metric_values(store, project, "net_margin", "2026-01-01")
 

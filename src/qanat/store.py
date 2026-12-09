@@ -1478,6 +1478,29 @@ class Store:
                     "current_catalog() AND schema_name = ? AND table_name = ? "
                     "ORDER BY column_index", [self.home, name]).fetchall()]
                 data = [c for c in have if c not in ENGINE_COLS]
+                # **The silence this check exists to stop.** `data` is the columns the
+                # TABLE has, and the SELECT below reads only those out of the incoming
+                # query -- so a transform edited to carry a new column had that column
+                # dropped here, and then `EXCEPT` compared the narrowed rows against the
+                # stored ones, found nothing new, and returned 0 with `ok`. The run said
+                # nothing and the column was not there. `write` already refused both
+                # directions on its own append paths; this third path, the one every SQL
+                # metric takes, did not. See
+                # `fdtl-kb/issues/an-append-writes-a-new-column-into-a-void.md`.
+                offered = [
+                    c for c in self._columns_of(select_sql) if c not in ENGINE_COLS
+                ]
+                if set(offered) != set(data):
+                    added = sorted(set(offered) - set(data))
+                    gone = sorted(set(data) - set(offered))
+                    raise ValueError(
+                        f"{ref}: the rows this pass computed do not match the table. "
+                        + (f"New column(s): {', '.join(added)}. " if added else "")
+                        + (f"Missing: {', '.join(gone)}. " if gone else "")
+                        + f"The table holds: {', '.join(data)}. "
+                        + "An append can only add rows to the columns a table already "
+                        + "has, so the table has to be rebuilt to carry a new one."
+                    )
                 same = ", ".join(f'"{_ident(c)}"' for c in data)
                 fresh = (f"SELECT {same} FROM ({select_sql}) AS _out "
                          f"EXCEPT SELECT {same} FROM {self._q(name)}")
@@ -1501,6 +1524,15 @@ class Store:
                 self._now_view(ref)
                 if self.as_of is not None:
                     self._shadow(ref)
+
+    def _columns_of(self, select_sql: str) -> list[str]:
+        """The column names a SELECT would produce, without running it for rows.
+
+        `LIMIT 0` so nothing is computed: the names come off the prepared result's
+        description, which is the same list `SELECT *` would have landed.
+        """
+        cur = self.con.execute(f"SELECT * FROM ({select_sql}) AS _shape LIMIT 0")
+        return [str(c[0]) for c in (cur.description or [])]
 
     def _q(self, name: str) -> str:
         """A table name pinned to the home schema, so `search_path` cannot move it."""
