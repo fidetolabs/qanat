@@ -1200,6 +1200,39 @@ def _remove_filing(s: Session, args: dict) -> Any:
     return {"project": s.project.name, **out}
 
 
+@tool("drop_table",
+      "**Destructive**: drop one table this project declares, so the definition that "
+      "writes it can build it again. This is the door the append refusal names -- a "
+      "pass whose columns no longer match the table it appends to is refused, and a "
+      "table can only be given a new column by being rebuilt. Without confirm it drops "
+      "nothing and says what would go: the row count, the columns, the definitions that "
+      "write it, the call that rebuilds it and what the drop costs. Show that to the "
+      "user and call again with confirm only on their yes. Refused for the corpus "
+      "tables -- the documents, their facts and their sections are rows no run can "
+      "recompute, and remove_filing is the door for those -- for a table this project "
+      "does not declare, which preview_changes with prune handles as an orphan, and for "
+      "one the store does not hold. The drop is a job in the run log; `jobs.yaml` is not "
+      "touched.",
+      {"properties": {
+          "table": {"type": "string",
+                    "description": "stage.table, as list_tables returns it"},
+          "confirm": {"type": "boolean",
+                      "description": "true to drop it. Cannot be undone; the rows come "
+                                     "back only by rebuilding"}},
+       "required": ["table"]},
+      writes=True,
+      scope="full")
+def _drop_table(s: Session, args: dict) -> Any:
+    from qanat.dropping import DropError, drop, preview
+
+    act = drop if bool(args.get("confirm")) else preview
+    try:
+        out = act(s.store, s.project, str(_need(args, "table")))
+    except DropError as exc:
+        raise ToolError(str(exc)) from exc
+    return {"project": s.project.name, **out}
+
+
 @tool("subscribe_filings",
       "The same selection as find_filings, pointed forwards: when a matching filing "
       "appears, it is ingested. The interval and the hour are yours. A new selection "

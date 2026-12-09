@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+### A rebuild of one metric table has a door
+
+**`drop_table`, at the `full` scope, beside the pass that tells you to use it.** The append refusal
+above says a table has to be rebuilt to carry a new column, and nothing could rebuild one:
+`Store.drop` was reachable only through `preview_changes` with `prune`, which drops **orphans** —
+tables no definition writes — so the one table a live transform writes was exactly what prune left
+alone. The error named a remedy its reader could not perform.
+
+Show-then-act, like `remove_filing` and `delete_project`: without `confirm` it drops nothing and
+returns the row count, the columns, the definitions that write it, the call that rebuilds it and
+what the drop costs. With `confirm` the table goes, inside a job in the run log, and the answer
+names the `run_project` call that writes it again. `jobs.yaml` is never touched.
+
+**What it refuses is the design.** A corpus table — the documents, their facts, their sections — is
+refused outright and points at `remove_filing`: those rows are not a function of anything the
+project holds, and a re-fetch gets what EDGAR answers today rather than the rows that went. A table
+the project does not declare is refused and points at prune. A table the store does not hold is
+refused rather than logged, because an execution row reporting zero rows cannot be told apart from
+a drop of an empty table. A table fed by an ingestion is allowed, and the cost sentence says the
+rebuild is a poll rather than a restore.
+
+**The other option was rejected.** A keyed append could have rebuilt the table itself whenever the
+incoming columns are a strict superset of the stored ones. That is a replacement of a table
+somebody has already been answered from, which
+`data-once-served-is-never-replaced-automatically` refuses — the word doing the work there is
+*automatically*, and an explicit, confirmed, logged drop is a decision while a quiet one inside a
+scheduled pass is not.
+
+Held by `tests/test_dropping.py` over both store kinds, including the issue's own reproduction end
+to end: edit the starter transform to select a new column, watch the pass fail naming `drop_table`,
+drop the table, run the definition again, and the column is there with every row back.
+Closes `fdtl-kb/issues/a-rebuild-of-one-metric-table-has-no-door.md`.
+
 ### An append that cannot carry a column says so
 
 **`sql_append` — the path every SQL metric takes — silently dropped a column the transform had

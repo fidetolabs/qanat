@@ -106,6 +106,7 @@ screening filings needs to change it.
 | hold the project against the contract | `check_project` | full | — reads nothing but the files, and repeats the asking when the project has no SEC contact. The asking itself does not wait for this call: it rides on every tool's answer as `sec_contact_needed`, including the `data` reads, because an agent connected below `full` never gets here |
 | see what would change if the files were applied, and act on it | `preview_changes` | full | drops orphan tables and applies retention, behind a flag, after listing both |
 | run the graph, or one definition | `run_project` | full | opens a job and an execution per definition |
+| rebuild one table, because a transform now carries a column it does not have | `drop_table` | full | **irreversible.** Without `confirm`, nothing: it counts the rows and names the `run_project` call that rebuilds them. With it, the table goes inside one `job_execution` of kind `removal`. Refused for the corpus tables — `remove_filing` is the door for those — and for a table no definition writes, which is prune's business |
 
 **`define` rather than `save`.** *Save* says keep this for me, and there is no
 *me* here: a scope is a capability boundary and not an identity one, so this

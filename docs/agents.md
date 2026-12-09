@@ -3,7 +3,7 @@
 For how a filing becomes a number an agent can read, see [dataflow.md](dataflow.md) — the whole path, with the counts read out of the bundled example rather than estimated.
 
 The README covers adding qanat to an MCP client. These are the parts that only matter once you are
-using them. There are 48 tools at `authoring`, 40 at `full`, 28 at `research` and 21 at `data`.
+using them. There are 49 tools at `authoring`, 41 at `full`, 28 at `research` and 21 at `data`.
 
 ## Why each tool is here
 
@@ -193,15 +193,15 @@ widest one.**
 ```bash
 qanat mcp --scope data         # 21 tools
 qanat mcp --scope research     # 28 tools
-qanat mcp                      # 40 tools
-qanat mcp --scope authoring    # 48 tools
+qanat mcp                      # 41 tools
+qanat mcp --scope authoring    # 49 tools
 ```
 
 | scope | adds | tools |
 | --- | --- | --- |
 | `data` | read the tables, list and read companies, read the documents, choose the project | `list_tables` `describe_table` `sample_table` `profile_table` `trace_table` `stale_tables` `list_metrics` `list_companies` `read_company` `list_sections` `read_section` `search_documents` `read_facts` `check_number` `read_metric_timeline` `trace_metric_value` `list_filing_progress` `list_pending_work` `list_projects` `select_project` `close_project` |
 | `research` | read the graph, find filings, screen, read the saved filters | `list_definitions` `read_script` `screen_companies` `check_coverage` `find_filings` `list_subscriptions` `list_filters` |
-| `full` | run it, ingest, and make a project | `check_project` `preview_changes` `run_project` `list_executions` `ingest_filings` `subscribe_filings` `unsubscribe_filings` `define_universe` `set_sec_contact` `preview_filing_removal` `remove_filing` `create_project` |
+| `full` | run it, ingest, and make a project | `check_project` `preview_changes` `run_project` `list_executions` `ingest_filings` `subscribe_filings` `unsubscribe_filings` `define_universe` `set_sec_contact` `preview_filing_removal` `remove_filing` `drop_table` `create_project` |
 | `authoring` | define metrics, save filters, and rewire the pipeline | `define_metric` `remove_metric` `define_transform` `remove_transform` `define_ingestion` `save_filter` `remove_filter` `delete_project` |
 
 **The counts here are held by a test.** `test_the_published_scope_counts_are_the_real_ones` reads

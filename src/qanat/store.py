@@ -1499,7 +1499,9 @@ class Store:
                         + (f"Missing: {', '.join(gone)}. " if gone else "")
                         + f"The table holds: {', '.join(data)}. "
                         + "An append can only add rows to the columns a table already "
-                        + "has, so the table has to be rebuilt to carry a new one."
+                        + "has, so the table has to be rebuilt to carry a new one: "
+                        + "drop it with the `drop_table` tool, then run this definition "
+                        + "again."
                     )
                 same = ", ".join(f'"{_ident(c)}"' for c in data)
                 fresh = (f"SELECT {same} FROM ({select_sql}) AS _out "
