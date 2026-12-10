@@ -394,7 +394,16 @@ def run_definition(
     schedule_id: str | None = None,
     only_documents: Sequence[str] | None = None,
 ) -> RunResult:
-    """One definition, now. Either kind -- the definition says which it is."""
+    """One definition, now. Either kind -- the definition says which it is.
+
+    **`as_of` opens the as-of views here too, and nests.** `runner.run` opened
+    them and this did not, so the same argument meant two different things
+    depending on which door a caller took: called directly, a cross-sectional
+    transform read the whole table, ran a bound later than `as_of`, landed rows
+    stamped with it and only then failed the look-ahead check. A caller that
+    opened the views already (which `runner.run` does) keeps ownership of
+    closing them -- `store.as_of` is the flag, so the inner call leaves them up.
+    """
     definition = project.definition(definition_id)
     if definition is None:
         raise KeyError(f"no job definition called '{definition_id}'")
@@ -410,9 +419,16 @@ def run_definition(
                 "about what to transform. Name a transform, or drop the scope")
         return run_ingestion(store, project, root, definition,
                              scheduled_for=scheduled_for, schedule_id=schedule_id)
-    return run_transform(store, project, root, definition, as_of=as_of, seed=seed,
-                         scheduled_for=scheduled_for, schedule_id=schedule_id,
-                         only_documents=only_documents)
+    mine = bool(as_of) and store.as_of is None
+    if as_of and mine:
+        store.open_pit(as_of, project.time_columns)
+    try:
+        return run_transform(store, project, root, definition, as_of=as_of, seed=seed,
+                             scheduled_for=scheduled_for, schedule_id=schedule_id,
+                             only_documents=only_documents)
+    finally:
+        if mine:
+            store.close_pit()
 
 
 #: What a transform is *for*, worked out from the table it writes. The project

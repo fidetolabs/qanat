@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### A screened run through the library door reads the past, like one through the CLI
+
+`runner.run` opened the as-of views and `runner.run_definition` did not, so `as_of=D`
+meant two different things depending on which door a caller took — half of
+`issues/a-screened-run-leaves-the-future-row-its-refusal-caught.md`. Called directly,
+a cross-sectional transform read the whole table, ran a `known` bound later than `D`,
+stamped rows with it, landed them, and only then failed the look-ahead check. Measured
+on the rank fixture at `as_of=2026-01-15`: before, `status=failed` with 3 rows in
+`metrics.pe_rank`, one stamped `2026-01-21`; after, `ok` with 1 row stamped
+`2026-01-10`. `as_of` now opens the views wherever it is passed, and it nests — a caller
+that opened them already (which `runner.run` does) keeps ownership of closing them, so
+`store.as_of` is the flag rather than a counter.
+
+No shipped caller took that door (the `run_project` tool and the CLI both go through
+`runner.run`), so this was a trap for the next caller, not a live symptom, and no
+figure in any project moves. Four tests; sensitivity: revert the guard and exactly one
+fails, with the look-ahead message the issue recorded. Suite 772 passed; ruff clean.
+
+**The other half of that issue stays open and is the author's to rule:** a transform
+that builds its own future timestamp is still refused *after* its rows have landed, and
+nothing takes them back.
+
 ### A pinned read is explained by the cross-section that produced it, or by none
 
 **A rank of 2 for a figure of 30.0 was handed back beside a cross-section whose only
