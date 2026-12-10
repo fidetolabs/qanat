@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### A key that cannot tell two rows apart says so
+
+**A keyed write ended in `drop_duplicates(subset=key, keep="last")`, so two rows arriving under
+one key with different figures left one of them nowhere and the write still reported ok.** That is
+`issues/two-filings-on-one-day-collide-on-a-subject-date-key.md`: `filing_tone` and `risk_tone` in
+a real project are keyed `[subject, date]` and hold one row per filing, so a filer that publishes
+twice on one day — an 8-K beside a 10-Q — lost a filing's figure silently. Harmless on that corpus
+only by luck: measured, no `subject`+`date` pair held more than one document.
+
+Whether the key should be wider is the project's call and not the store's. What the store owes is
+the refusal, and it now names the colliding key values and the key, and says to widen it. Nothing
+lands: the table is as it was before the call.
+
+**The bound is the disagreement, not the repetition.** Two rows that are wholly identical still
+collapse — a feed echoing the same row twice in one batch loses nothing by having it stored once.
+Held by one check shared by `Store.write` and `Store._write_parquet`; remove it and exactly two
+tests fail, one per store kind.
+
 ### A rebuild of one metric table has a door
 
 **`drop_table`, at the `full` scope, beside the pass that tells you to use it.** The append refusal

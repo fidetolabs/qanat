@@ -325,6 +325,47 @@ def _typed(df: pd.DataFrame) -> pd.DataFrame:
     return df.astype({c: "string" for c in empty}) if empty else df
 
 
+def _one_row_per_key(ref: str, df: pd.DataFrame, key: Sequence[str]) -> pd.DataFrame:
+    """Collapse rows a key cannot tell apart, and refuse the ones it should have.
+
+    A keyed write used to end in `drop_duplicates(subset=key, keep="last")`, so two
+    rows arriving under one key with **different figures** left one of them nowhere
+    and the write still reported ok. That is
+    `issues/two-filings-on-one-day-collide-on-a-subject-date-key.md`: a metric keyed
+    `[subject, date]` holds one row per filing, and a filer that publishes twice on
+    one day lost a filing's figure silently.
+
+    Whether the key should be wider is the project's call, not this layer's. What
+    this layer owes is the refusal: a key that does not identify a row says so.
+
+    Two rows that are wholly identical still collapse -- a feed echoing the same row
+    twice in one batch loses nothing by having it stored once -- so the bound is the
+    disagreement, not the repetition.
+    """
+    missing = [k for k in key if k not in df.columns]
+    if missing:
+        raise ValueError(
+            f"{ref}: key names {', '.join(missing)}, which the rows do not have. "
+            f"They have {', '.join(map(str, df.columns))}"
+        )
+    data = [c for c in df.columns if c not in ENGINE_COLS]
+    df = df.drop_duplicates(subset=data, keep="last")
+    clash = df.duplicated(subset=list(key), keep=False)
+    if clash.any():
+        names = ", ".join(map(str, key))
+        shown = (df.loc[clash, list(key)].drop_duplicates()
+                 .astype("string").agg(" · ".join, axis=1).tolist())
+        head = "; ".join(shown[:3]) + (f"; and {len(shown) - 3} more" if len(shown) > 3
+                                       else "")
+        raise ValueError(
+            f"{ref}: {len(shown)} key value(s) arrive more than once in one batch with "
+            f"different rows, so the key does not identify a row and one of them would "
+            f"be dropped with no error. Key: {names}. Colliding: {head}. "
+            f"Widen the key to a column that tells those rows apart."
+        )
+    return df
+
+
 def phys(ref: str) -> str:
     """'features.mom_20' -> 'features__mom_20'"""
     stage, _, table = ref.partition(".")
@@ -1083,15 +1124,7 @@ class Store:
         if self.kind == "parquet":
             return self._write_parquet(ref, df, mode, key)
         if key:
-            missing = [k for k in key if k not in df.columns]
-            if missing:
-                raise ValueError(
-                    f"{ref}: key names {', '.join(missing)}, which the rows do not have. "
-                    f"They have {', '.join(map(str, df.columns))}"
-                )
-            # Two rows carrying the same key in one batch would both land, and the
-            # key would stop meaning one row.
-            df = df.drop_duplicates(subset=list(key), keep="last")
+            df = _one_row_per_key(ref, df, key)
         written = len(df)
         with self._lock:
             self.con.register("_incoming", df)
@@ -1174,15 +1207,7 @@ class Store:
         """
         name = phys(ref)
         if key:
-            missing = [k for k in key if k not in df.columns]
-            if missing:
-                raise ValueError(
-                    f"{ref}: key names {', '.join(missing)}, which the rows do not have. "
-                    f"They have {', '.join(map(str, df.columns))}"
-                )
-            # Two rows with one key in a single batch would both land, and the
-            # key would stop meaning one row.
-            df = df.drop_duplicates(subset=list(key), keep="last")
+            df = _one_row_per_key(ref, df, key)
         written = len(df)
         with self._lock:
             self.con.register("_incoming", df)

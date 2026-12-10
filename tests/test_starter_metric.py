@@ -516,7 +516,14 @@ def thin(store, keep: tuple[str, ...] = ("subject", "date", "value")) -> None:
     """Rewrite `metrics.net_margin` holding only `keep`. **Replaces it whole**,
     so the columns are gone from the table rather than left null."""
     got = store.read("metrics.net_margin")[list(keep)].copy()
-    store.write("metrics.net_margin", got, mode="replace", key=["subject", "date"])
+    # The old writer deduped on the key, so a table from before the source columns
+    # held one row per subject+date. Replicated here rather than asked of the store,
+    # which now REFUSES a key that cannot tell two of the incoming rows apart
+    # (`issues/two-filings-on-one-day-collide-on-a-subject-date-key.md`). A key on a
+    # replace never meant anything anyway -- `write`'s own docstring says it applies
+    # to an append.
+    got = got.drop_duplicates(subset=["subject", "date"], keep="last")
+    store.write("metrics.net_margin", got, mode="replace")
 
 
 def test_a_screen_refuses_a_table_that_cannot_name_its_filing(filled):

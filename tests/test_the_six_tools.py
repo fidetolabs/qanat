@@ -358,7 +358,10 @@ def thin(store: Store) -> None:
     """Rewrite the metric table as one written before the source columns existed:
     `subject · date · value`, and no way to say which filing said any of it."""
     got = store.read("metrics.net_margin")[["subject", "date", "value"]].copy()
-    store.write("metrics.net_margin", got, mode="replace", key=["subject", "date"])
+    # Deduped here, not by the store: a keyed write now refuses two rows one key
+    # cannot tell apart. See `test_two_rows_with_one_key_are_refused.py`.
+    got = got.drop_duplicates(subset=["subject", "date"], keep="last")
+    store.write("metrics.net_margin", got, mode="replace")
 
 
 def test_the_timeline_tool_refuses_a_table_that_cannot_name_its_filing(session):
@@ -391,8 +394,8 @@ def test_the_refusal_names_only_the_column_that_is_missing(session):
     """A table holding `document` and not `known` is told about `known`."""
     got = session.store.read("metrics.net_margin")[
         ["subject", "date", "value", "document"]].copy()
-    session.store.write("metrics.net_margin", got, mode="replace",
-                        key=["subject", "date"])
+    got = got.drop_duplicates(subset=["subject", "date"], keep="last")
+    session.store.write("metrics.net_margin", got, mode="replace")
     said = refusal(session, "read_metric_timeline",
                    {"metric": "net_margin", "filer": "AAPL"})
 
