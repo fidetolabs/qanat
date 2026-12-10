@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### A cross-sectional pass under a screen is measured, not reasoned about
+
+**The screened path of a bounded cross-section had no test**, which is
+`issues/a-cross-sectional-pass-under-a-screen-has-no-test.md`: the only screened
+coverage in the suite was the look-ahead battery over per-subject metrics, so the
+property that matters most — a screen at `D` cannot cause a row dated after `D` to be
+written — was held by a docstring. Five tests now drive it through `runner.run`, the
+door the `run_project` tool and the CLI both use: screened between the two publication
+days of the fixture the bound was built for, one row lands and it carries the earlier
+day; screened before either, nothing lands and the pass reports 0; screened after both,
+both bounds run; and the screened row survives the full pass that follows it.
+
+**And the property turns out to have two guards, not the one the code names.** Delete
+`Store.known_bounds`'s `as_of` clamp alone and all five still pass, because the later
+bound then reads inputs the as-of views have emptied and produces a row whose signature
+matches the earlier bound's, which the cross-sectional deduplication drops. Remove both
+and 3 of the 5 fail. No production code changed. Suite 764 passed; ruff clean.
+
+Two defects were measured on the way and filed rather than folded in: a look-ahead
+refusal leaves the future row it caught in the table
+(`a-screened-run-leaves-the-future-row-its-refusal-caught`), and a pinned read of a
+cross-sectional metric can be explained by a cross-section that did not produce it
+(`a-pinned-metric-read-gets-a-cross-section-that-did-not-produce-it`).
+
+Closes fdtl-kb issue a-cross-sectional-pass-under-a-screen-has-no-test
+
 ### A keyed SQL metric pass no longer counts a row it cannot read back
 
 **`Store.sql_append` is the path every SQL metric takes, and it deduped by key not at all**, so the
