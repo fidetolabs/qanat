@@ -2157,22 +2157,38 @@ class Store:
                 self._release("_cross_section_in")
         return len(rows)
 
-    def cross_section(self, metric: str, date: str, bound: str) -> list[dict[str, Any]]:
+    def cross_section(self, metric: str, date: str, bound: str,
+                      execution: int | None = None) -> list[dict[str, Any]]:
         """The peers one cross-sectional value was measured against, with anchors.
 
         Empty when this metric is not cross-sectional, or when the row predates
         the bookkeeping -- which reads as *nothing is recorded* rather than as
         *there were no peers*, and the caller is the one that says which.
+
+        **`execution` is the pass whose cross-section is wanted, and it is not
+        optional honesty.** The log is replaced per (date, bound), so a later
+        pass that recomputes the same bound -- a reparse of the same filings
+        under an edited formula -- owns those anchors. Reading them unfiltered
+        answered a value pinned to the earlier digest with the later pass's
+        peers: measured at 2.0 for a figure of 30.0 whose only peer came back
+        50.0. Given the execution that wrote the row, a pass whose anchors were
+        overwritten answers nothing recorded, which is true. None means do not
+        filter, for the reads that resolve the newest write anyway.
         """
         self._meta()
+        where = ("WHERE metric = ? AND CAST(date AS DATE) = CAST(? AS DATE) "
+                 "AND CAST(bound AS DATE) = CAST(? AS DATE)")
+        params: list[Any] = [metric, date, bound]
+        if execution is not None:
+            where += " AND CAST(execution AS BIGINT) = ?"
+            params.append(int(execution))
         try:
             df = self.rcon.execute(
                 f"SELECT input, subject, value, document, "
                 f"CAST(anchor AS VARCHAR) AS anchor "
                 f"FROM {self._meta_home}{CROSS_SECTIONS} "
-                f"WHERE metric = ? AND CAST(date AS DATE) = CAST(? AS DATE) "
-                f"AND CAST(bound AS DATE) = CAST(? AS DATE) "
-                f"ORDER BY input, subject", [metric, date, bound]).df()
+                f"{where} "
+                f"ORDER BY input, subject", params).df()
         except Exception:  # noqa: BLE001 -- a store with no such log answers "nothing recorded"
             return []
         return _records(df)

@@ -645,14 +645,19 @@ def trace_value(store: Store, project: Project, mid: str, filer: str,
         out["date"] = row.get("date")
         out["known"] = row.get("known")
     if declared(project.definition(mid)):
-        # **The cross-section, read not re-derived.** The pass that computed the
-        # position recorded who was in it; recomputing here would explain the
-        # value with whatever the inputs hold today, which after any rebuild is
-        # a different cross-section than the one that produced the number.
+        # **The cross-section, read not re-derived, and read for the pass that
+        # produced this row.** The pass that computed the position recorded who
+        # was in it; recomputing here would explain the value with whatever the
+        # inputs hold today, which after any rebuild is a different
+        # cross-section than the one that produced the number. And the log is
+        # replaced per (date, bound), so asking without the row's own execution
+        # hands a pinned value the *later* pass's peers -- a rank of 2 explained
+        # by a cross-section it could not have come from.
         peers = []
         if row is not None and row.get("date") and row.get("known"):
             peers = store.cross_section(project.metric_ref(mid),
-                                        str(row.get("date")), str(row.get("known")))
+                                        str(row.get("date")), str(row.get("known")),
+                                        execution=row.get("execution"))
         out["cross_sectional"] = True
         out["bound"] = None if row is None else row.get("known")
         out["cross_section"] = peers

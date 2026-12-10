@@ -355,10 +355,25 @@ def metric_rows(store: Store, project, mid: str, as_of: str,
     # named on it.
     extra = ["date", "document", "known"]
     carried = "".join(f", CAST({c} AS VARCHAR) AS {c}" for c in extra)
+    # **And the execution that wrote the row, when it can be seen.** A trace of
+    # a cross-sectional metric has to ask for *that pass's* cross-section: the
+    # anchor log is replaced per (date, bound), so a later pass recomputing the
+    # same bound owns those anchors and reading them unfiltered explains a
+    # pinned value with peers that did not produce it. Only the pinned branch
+    # reads the physical table, so only it can see the column; the `now` view
+    # hides the engine columns on purpose and an unpinned read resolves the
+    # newest write, whose anchors are the newest pass's. Null there means "do
+    # not filter", which is the answer that read already wanted.
+    stamp = (f'CAST("{EXEC_COL}" AS BIGINT)' if version else "CAST(NULL AS BIGINT)")
+    inner = carried + f", {stamp} AS execution"
+    # The outer select reads the subquery's own aliases. `date`/`document`/`known`
+    # survive re-casting because they are already VARCHAR there, but the engine
+    # column does not exist under its physical name any more -- it is `execution`.
+    outer = carried + ", execution"
     try:
         df = store.query(
-            f"SELECT subject, value{carried} FROM ("
-            f"  SELECT subject, value{carried}, row_number() OVER ("
+            f"SELECT subject, value{outer} FROM ("
+            f"  SELECT subject, value{inner}, row_number() OVER ("
             f"    PARTITION BY subject ORDER BY {order}) AS rn"
             f"  FROM {reading}"
             f"  WHERE {' AND '.join(where)}"
@@ -367,12 +382,15 @@ def metric_rows(store: Store, project, mid: str, as_of: str,
         raise ScreenError(f"metric '{mid}' could not be read from {ref}: {exc}") from exc
 
     cols = {c.lower(): c for c in df.columns}
-    out = df[[cols["subject"], cols["value"], *(cols[c] for c in extra)]].copy()
-    out.columns = ["subject", "value", *extra]
+    out = df[[cols["subject"], cols["value"], *(cols[c] for c in extra),
+              cols["execution"]]].copy()
+    out.columns = ["subject", "value", *extra, "execution"]
     for c in extra:
         out[c] = [None if v is None or pd.isna(v)
                   else (str(v)[:10] if c != "document" else str(v))
                   for v in out[c]]
+    out["execution"] = [None if v is None or pd.isna(v) else int(v)
+                        for v in out["execution"]]
     # A pin that matches nothing comes back empty, and an empty frame's columns
     # are typed by guesswork -- which then refuses to merge against the subject
     # list. Pinned to a digest nobody recorded, "no rows" is the right answer,

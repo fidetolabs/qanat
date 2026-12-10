@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+### A pinned read is explained by the cross-section that produced it, or by none
+
+**A rank of 2 for a figure of 30.0 was handed back beside a cross-section whose only
+peer was 50.0**, which is `issues/a-pinned-metric-read-gets-a-cross-section-that-did-not-produce-it.md`.
+`Store.record_cross_section` replaces the peer log per `(metric, date, bound)`, so a
+reparse of the same filings under an edited formula recomputes the same pairs and takes
+the earlier pass's anchors with it — and `Store.cross_section` read them back with no
+execution filter, even though every anchor row already carries the execution that wrote
+it. A value pinned to the earlier digest therefore came back correct and explained by
+figures that cannot have produced it, which is the one thing storing the anchors instead
+of re-deriving them exists to prevent.
+
+The fix is read-side and one argument wide. `metric_rows` carries the resolved row's
+execution — visible in the pinned branch, which already reads the physical table rather
+than the `now` view — and `trace_value` passes it down, so a pass whose anchors a later
+one overwrote answers *nothing is recorded* in the sentence `cross_section.sentence`
+already wrote for that case, rather than answering with somebody else's peers. An
+unpinned read passes no execution and keeps the newest anchors, which are the ones that
+explain the newest row.
+
+Four tests, measured before and after: pinned v1 value 2.0 with peers `{A: 30.0, B:
+50.0}` before, and `[]` with the unrecorded-cross-section note after. Sensitivity: drop
+the `execution=` argument alone and exactly the two defect tests fail. Suite 768 passed;
+ruff clean.
+
+One further defect was measured on the way and filed rather than folded in: a correction
+to a cross-sectional input never reaches the row it should move, so after a restatement
+two subjects out of two both read rank 2
+(`a-corrected-cross-section-never-reaches-the-row-it-should-move`).
+
+Closes fdtl-kb issue a-pinned-metric-read-gets-a-cross-section-that-did-not-produce-it
+
 ### A cross-sectional pass under a screen is measured, not reasoned about
 
 **The screened path of a bounded cross-section had no test**, which is
