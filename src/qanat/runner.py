@@ -26,7 +26,7 @@ from typing import Any
 
 import pandas as pd
 
-from qanat import connectors
+from qanat import connectors, cross_section
 from qanat.context import Context
 from qanat.models import (
     Definition,
@@ -189,6 +189,13 @@ def _run_sql(store: Store, ctx: Context, transform: TransformJobDefinition, scri
     sql = _VAR.sub(lambda m: str(names.get(m.group(1), m.group(0))), sql)
     try:
         body = sql.strip().rstrip(";")
+        if cross_section.declared(transform):
+            # **A cross-sectional formula is not run once.** Its value is a
+            # position in a whole date's cross-section, so running it over the
+            # table as it stands lets a peer figure that was not public yet into
+            # a row that claims to have been knowable before it. One pass per
+            # day an input became public instead; see `qanat.cross_section`.
+            return cross_section.run(store, transform, body)
         if transform.key:
             # A keyed transform adds rows and never replaces one. See
             # `TransformJobDefinition.key`.

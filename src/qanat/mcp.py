@@ -683,6 +683,19 @@ def _list_metrics(s: Session, args: dict) -> Any:
            "description": {"type": "string",
                            "description": "what the number means. This is the part a "
                                           "reader cannot recover from the SQL"},
+           "cross_sectional": {
+               "type": "boolean", "default": False,
+               "description": "true when the value is a position among other "
+                              "subjects -- a rank, a percentile, an industry "
+                              "median, a z-score. Such a formula is run once per "
+                              "day one of its inputs became public, against only "
+                              "what was public then, so a position never embeds a "
+                              "peer figure nobody could see yet; and the peers it "
+                              "was measured against are recorded, with the day "
+                              "each one's filing was published, for "
+                              "`trace_metric_value` to hand back. Only you can say "
+                              "it: no reading of the SQL can tell a formula that "
+                              "looks sideways from one that does not"},
            # Declared so that passing it gets the reason rather than silence. A
            # caller written against the old surface reaches for this first.
            "version": {"type": "integer",
@@ -711,6 +724,7 @@ def _define_metric(s: Session, args: dict) -> Any:
             mid=str(_need(args, "id")), sql=str(_need(args, "sql")),
             unit=str(args.get("unit") or ""),
             description=str(args.get("description") or ""),
+            cross_sectional=bool(args.get("cross_sectional") or False),
         )
     except MetricError as exc:
         raise ToolError(str(exc)) from exc
@@ -826,7 +840,12 @@ def _read_metric_timeline(s: Session, args: dict) -> Any:
       "than guessed, and it does not change filing halfway down. The read is the same "
       "bounded one a screen makes, so this cannot show a number a screen would not. "
       "`version` pins the formula's digest, and a pinned read is still a read as of a "
-      "date.",
+      "date. **For a cross-sectional metric -- a rank, a percentile, an industry "
+      "median -- it also returns the cross-section the value is a position in**: one "
+      "entry per peer naming the peer, the figure of its that was used, the filing "
+      "that figure came from and `anchor`, the day that filing became public, plus "
+      "`bound`, the day the cross-section was taken as of. A position whose peers "
+      "cannot be named is a number you have to take on trust.",
       {"type": "object",
        "properties": {
            "metric": {"type": "string", "description": "a metric id, from list_metrics"},

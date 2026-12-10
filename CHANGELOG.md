@@ -2,6 +2,54 @@
 
 ## Unreleased
 
+### A rank is bounded by its peers' filings, and it says who they were
+
+**A rank's value is a position in a whole date's cross-section, so it depends on every peer's
+figure as much as on its own — and a metric row carries one `document` and one `known`, computed
+from the ranked subject's own input.** So the bound that makes an as-of read honest was computed
+from one input of many, and a rank read as of a date could embed a peer figure that was not public
+then with nothing on the row saying so. That is
+`issues/a-rank-as-of-a-date-can-embed-a-peer-value-that-was-not-public-then.md`.
+
+The issue offered three ways out — delay every rank to its slowest peer, let a row name several
+filings, refuse an as-of read of a cross-sectional metric — and the ruling is a fourth: **the
+cross-section at a bound is built from each peer's latest value with `known <= bound`, and a peer
+with nothing public by then is simply absent from it.** Nothing is delayed, nothing is refused, and
+the metric contract stays five columns wide.
+
+A transform definition says so with `options: {cross_sectional: true}` — `define_metric` takes it
+and `list_metrics` reports it — and only the author can: `rank() OVER (PARTITION BY date)` looks
+sideways and `price / eps` does not, and no reading of the SQL can be trusted to tell them apart.
+Such a definition is run once per distinct `known` in the tables it reads, each pass against TEMP
+VIEWS shadowing those tables under their own physical names, so **the formula is never rewritten**.
+A bound whose rows match the previous bound's is dropped, so a rank no filing moved is one row and
+one a later peer filing moved is two — and a screen at D picking the latest row with `known <= D`
+gets the position that was true on D.
+
+`METRIC_KEY` gains `known` for that second row: the key is what the `now` view picks one row by, so
+without it the later-bound row read as a correction and hid the earlier one — the same leak through
+the back door. For a per-subject metric `known` is determined by `document`, so nothing there moves.
+
+**And the peers are named.** The bound fixes the number; it does not let anyone check it, since the
+row still names only the ranked subject's own filing. Every peer that entered a cross-section is
+recorded — the peer, the figure used, the filing it came from, and `anchor`, the day that filing
+became public — and `trace_metric_value` hands them back beside the value with `bound` and one
+sentence an agent can repeat. They live in the engine's own log, not in the project's metrics stage:
+that stage *is* the metric registry here, so a companion table there would list as a metric nobody
+defined. Stored rather than re-derived, because the inputs are rebuildable and a recomputed trace
+would eventually explain a value with a cross-section that is not the one that produced it.
+
+Rebuilt on `qanat-check`: `metrics__pe_rank` and `metrics__pe_rank_in_industry` come back as the
+same 1,553 rows with the same values, over 521 bounds — which is the value-preserving check and not
+the proof, because measured, no row in that store has a `known` later than its `date` or a same-date
+peer with a later `known`. The proof is a constructed fixture with a real leak: two subjects on one
+date, the second public eleven days later. Make the cross-sectional path fall back to the single
+pass and exactly 7 tests fail; delete the cross-section assembly from `trace_metric_value` and
+exactly 2 fail, both of them calls through the dispatcher rather than library reads. Suite 747
+passed; ruff clean.
+
+Closes fdtl-kb issue a-rank-as-of-a-date-can-embed-a-peer-value-that-was-not-public-then
+
 ### A key that cannot tell two rows apart says so
 
 **A keyed write ended in `drop_duplicates(subset=key, keep="last")`, so two rows arriving under

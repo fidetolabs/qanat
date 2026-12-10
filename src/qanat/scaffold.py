@@ -137,11 +137,18 @@ transform_job_definitions:
   # There is no `version:`. The version is this definition's digest, recorded
   # on the execution that ran, and `lineage` resolves a value to it. An integer
   # beside it would be a second version free to disagree.
+  #
+  # `known` is in the key and does nothing here: one filing has one publication
+  # day, so it tells no pair of rows apart that `document` did not already. It
+  # is in `METRIC_KEY` for the cross-sectional metrics -- a rank, a percentile,
+  # an industry median -- where a peer filing later moves an old date's value,
+  # and the two rows differ by nothing else. One key for every metric table,
+  # rather than one shape a reader has to check per metric.
   - id: net_margin
     from: [normalized.facts]
     to:   [metrics.net_margin]
     script: transforms/metrics/net_margin.sql
-    key:  [subject, date, document]
+    key:  [subject, date, document, known]
     options:
       unit: ratio
       description: >

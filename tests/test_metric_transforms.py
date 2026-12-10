@@ -400,11 +400,23 @@ def test_two_filings_speaking_about_one_date_leave_two_rows(ready):
     assert by_doc == {"A24": 30.0, "A25": 20.0}, "one row per filing, neither lost"
 
 
-def test_the_key_is_subject_date_and_document(ready):
+def test_the_key_is_subject_date_document_and_known(ready):
+    """**And `known` changes nothing for a per-subject metric.** It is in the key
+    for the cross-sectional metrics, where a peer filing later moves an old
+    date's value and the two rows differ by nothing else. Here one filing has
+    one publication day, so `known` is determined by `document` and tells no
+    pair of rows apart that `document` did not already."""
     project, root, store = ready
     metrics.define(store, project, root, mid="per", sql=PER)
     project, _ = load(root)
-    assert project.definition("per").key == ["subject", "date", "document"]
+    assert project.definition("per").key == ["subject", "date", "document", "known"]
+
+    held = store.read("metrics.per")
+    wider = held.drop_duplicates(subset=["subject", "date", "document", "known"])
+    narrower = held.drop_duplicates(subset=["subject", "date", "document"])
+    assert len(wider) == len(narrower), (
+        "`known` split a per-subject metric's rows, so one filing is reporting "
+        "two publication days")
 
 
 def test_a_formula_that_names_no_filing_is_refused_with_both_columns_named(ready):

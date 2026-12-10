@@ -123,7 +123,21 @@ class MetricError(Exception):
 #: first, and the number somebody had already been shown was gone -- which is
 #: what `data-once-served-is-never-replaced-automatically` refuses, reached
 #: through the key rather than through a job.
-METRIC_KEY = ("subject", "date", "document")
+#:
+#: **`known` is in it because of the cross-sectional metrics.** A rank's value is
+#: a position among peers, so a peer filing later can move it -- a new fact about
+#: an old date, carrying a later `known` and the same subject, date and filing as
+#: the row it supersedes nothing of. The key is what the `now` view picks one row
+#: by, so without `known` here the later-bound row read as a *correction* and hid
+#: the earlier one, and an as-of read before that peer filed would have been
+#: given the later rank: the leak, through the back door. On the frame path the
+#: same two rows meet the duplicate-key refusal instead and the whole write is
+#: rejected.
+#:
+#: For a per-subject metric this changes nothing, because `known` there is
+#: functionally determined by `document` -- one filing has one publication day --
+#: so no pair of rows is told apart by it that was not already told apart.
+METRIC_KEY = ("subject", "date", "document", "known")
 
 #: Written by `define_metric`, under the project's transforms directory.
 SCRIPT_DIR = "transforms/metrics"
@@ -131,6 +145,22 @@ SCRIPT_DIR = "transforms/metrics"
 #: `:as_of` in a formula, which used to be the caller's date bound in by a
 #: screen. Refused now; see the module docstring.
 _AS_OF_IN = re.compile(r":as_of\b")
+
+#: The option a metric declares when its value is a position among other
+#: subjects rather than a figure of its own -- a rank, a percentile, an industry
+#: median, a z-score.
+#:
+#: **Only the author can say it.** `rank() OVER (PARTITION BY date)` looks
+#: sideways and `price / eps` does not, and no reading of the SQL can be trusted
+#: to tell them apart -- a formula can reach a peer through a join, a subquery or
+#: a view. Guessed wrong in either direction it is a wrong answer: a declared-by
+#: -accident per-subject metric gets 500 identical passes, and a cross-sectional
+#: one missed keeps the leak. Said out loud instead, which is also the issue's
+#: own third suggestion carried out for a different purpose.
+#:
+#: What it changes is in `qanat.cross_section`: the formula runs once per day one
+#: of its inputs became public, each time against only what was public then.
+CROSS_SECTIONAL = "cross_sectional"
 
 #: What a metric's formula has to select.
 #:
@@ -315,7 +345,8 @@ def probe(store: Store, sql: str) -> list[str]:
 
 
 def _materialise(project: Project, root: Path, mid: str, sql: str,
-                 unit: str, description: str) -> tuple[str, list[str]]:
+                 unit: str, description: str,
+                 cross_sectional: bool = False) -> tuple[str, list[str]]:
     """Write the transform definition and script for one metric. Returns its id."""
     from qanat.editor import EditorError, save_transform
 
@@ -343,6 +374,11 @@ def _materialise(project: Project, root: Path, mid: str, sql: str,
         options["unit"] = unit
     if description:
         options["description"] = description
+    if cross_sectional:
+        # Only when true. An option spelled out as false on every ordinary
+        # metric would put the word in front of every reader of jobs.yaml, and
+        # the digest of every existing definition would move for nothing.
+        options[CROSS_SECTIONAL] = True
     entry: dict[str, Any] = {
         "id": transform_id(mid),
         "from": reads,
@@ -374,6 +410,7 @@ def define(
     sql: str,
     unit: str = "",
     description: str = "",
+    cross_sectional: bool = False,
 ) -> dict[str, Any]:
     """Add a metric, or replace the formula of one that exists.
 
@@ -383,6 +420,9 @@ def define(
     recorded the digest. So the old answer stays readable and stays
     attributable, which is what the version field used to be for -- and unlike
     that field, the digest cannot be left behind when the formula moves.
+
+    **`cross_sectional` says the value is a position among peers**, which changes
+    how it is computed and not what it selects. See `CROSS_SECTIONAL`.
 
     It runs straight away. A metric that exists only as a definition answers
     nothing, and asking for it is the next thing any caller does.
@@ -425,7 +465,8 @@ def define(
             )
 
     existed = project.definition(transform_id(mid)) is not None
-    transform, more = _materialise(project, root, mid, sql, unit, description)
+    transform, more = _materialise(project, root, mid, sql, unit, description,
+                                   cross_sectional)
     warnings += more
 
     # Run it, so the metric answers. Reloaded first, because `save_transform`
@@ -449,6 +490,7 @@ def define(
         "defined": mid,
         "replaced": existed,
         "unit": unit,
+        "cross_sectional": bool(cross_sectional),
         "table": metric_ref(project, mid),
         "reads": tables_read(project, sql),
         "transform": transform,
@@ -540,6 +582,11 @@ def listing(project: Project, store: Store | None = None) -> list[dict[str, Any]
             "reads": list(getattr(d, "reads", []) or []),
             "unit": options.get("unit", ""),
             "description": options.get("description", ""),
+            # Whether the value is a position among peers. A reader has to know:
+            # a cross-sectional metric's table holds more than one row per
+            # subject-date on purpose, and `trace_metric_value` can name the
+            # peers behind it.
+            "cross_sectional": bool(options.get(CROSS_SECTIONAL, False)),
             "script": getattr(d, "script", None),
             # Several cadences over one definition is ordinary; none means it
             # runs when something asks.
@@ -551,8 +598,8 @@ def listing(project: Project, store: Store | None = None) -> list[dict[str, Any]
     return out
 
 
-__all__ = ["METRIC_KEY", "REQUIRED", "SCRIPT_DIR", "SOURCE", "MetricError",
-           "cannot_name_its_filing", "define",
+__all__ = ["CROSS_SECTIONAL", "METRIC_KEY", "REQUIRED", "SCRIPT_DIR", "SOURCE",
+           "MetricError", "cannot_name_its_filing", "define",
            "is_series", "listing", "metric_ref", "metrics_stage", "probe",
            "remove", "script_path", "tables_read", "takes_a_parameter",
            "transform_id", "transform_sql", "unnamed_source"]

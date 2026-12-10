@@ -121,8 +121,25 @@ VERSIONS = "_qanat_job_definition_version"
 #: store written before the move can be migrated out of it.
 KEYS = "_qanat_table_key"
 
+#: Who was in the cross-section one cross-sectional metric row was computed
+#: from: one row per peer, naming the peer, the figure of its that was used, the
+#: filing that figure came from and **the day that filing became public** -- the
+#: anchor date. `bound` is the day the cross-section was taken as of.
+#:
+#: **It is engine bookkeeping and not a metric**, which is why it is here and not
+#: a table in the project's metrics stage. In this product that stage *is* the
+#: metric registry -- `list_metrics` reads it rather than a list kept beside it
+#: -- so a companion table there would register as a metric nobody defined.
+#: Beside the executions and the events is where "how this row came to be" has
+#: always lived.
+#:
+#: **Stored rather than recomputed at read time.** The inputs are rebuildable, so
+#: a trace that re-derived the cross-section would eventually explain a value
+#: with a cross-section that is not the one that produced it.
+CROSS_SECTIONS = "_qanat_cross_section"
+
 #: The tables that stay in the metadata file: row-at-a-time, appended, one owner.
-META = (JOBS, EXECUTIONS, EVENTS, VERSIONS)
+META = (JOBS, EXECUTIONS, EVENTS, VERSIONS, CROSS_SECTIONS)
 
 #: Where the key registry lives: beside the store, lock-free. A parquet store is
 #: a directory so it goes in it; a DuckDB store is one file so the sidecar is
@@ -973,6 +990,25 @@ class Store:
                     spec          VARCHAR,
                     applied_at    TIMESTAMP
                 )""")
+            # **Who was in the cross-section.** A rank is a position among peers,
+            # so the number alone is "trust me": the row names the ranked
+            # subject's own filing and says nothing about the figures it was
+            # measured against. One row per peer per cross-section, so a trace
+            # can name every figure that went into the position -- and `anchor`
+            # is the day that peer's filing became public, which is what makes
+            # the cross-section checkable rather than merely visible.
+            self.con.execute(f"""
+                CREATE TABLE IF NOT EXISTS {where}{CROSS_SECTIONS} (
+                    metric    VARCHAR,
+                    input     VARCHAR,
+                    date      DATE,
+                    bound     DATE,
+                    subject   VARCHAR,
+                    value     DOUBLE,
+                    document  VARCHAR,
+                    anchor    DATE,
+                    execution BIGINT
+                )""")
 
     #: Written while a screen holds the store, cleared when it lets go. A screen
     #: rewrites the derived tables at each as-of date and puts them back in a
@@ -1565,6 +1601,19 @@ class Store:
         """A table name pinned to the home schema, so `search_path` cannot move it."""
         return f'"{self.home}"."{_ident(name)}"'
 
+    def _abs(self, name: str) -> str:
+        """The same name pinned to the **database** as well as the schema.
+
+        `_q` is enough everywhere a bare schema is unambiguous, and that is
+        everywhere but one place: DuckDB's temp database has a schema called
+        `main` too, so a view created in temp whose body says `main.x` resolves
+        to itself. See `bounded`.
+        """
+        cat = getattr(self, "_catalog", None)
+        if cat is None:
+            cat = self._catalog = str(self._scalar("SELECT current_catalog()") or "")
+        return f'"{_ident(cat)}"."{self.home}"."{_ident(name)}"' if cat else self._q(name)
+
     def readable(self, ref: str) -> str:
         """Where a read of this table comes from, as SQL.
 
@@ -1898,6 +1947,186 @@ class Store:
         body = self._current(ref, inner)
         self.con.execute(f'CREATE OR REPLACE VIEW "{PIT}"."{name}" AS {body}')
         return col is not None
+
+    # ---- a cross-section, bounded at one `known` -----------------------------
+    #
+    # The same idea as the as-of views above and a different question. `open_pit`
+    # asks *what had the pipeline landed by this instant*, which is about rows
+    # existing. This asks *what was PUBLIC by this day*, which is about `known` --
+    # and it is asked per bound rather than once, because a cross-sectional
+    # formula has to be run again for every day one of its inputs became public.
+    def boundable(self, ref: str) -> bool:
+        """Can this table be narrowed to what was public on a day?
+
+        It needs `known` to be bounded by and `subject`/`date` to pick a latest
+        row per. A table without them is left alone -- a SIC code with no
+        publication day of its own is not a thing a bound can move.
+        """
+        if not self.exists(ref):
+            return False
+        info = self.table_info(ref)
+        held = {str(c).lower() for c, _ in (info.columns if info else [])}
+        return {"subject", "date", "known"} <= held
+
+    def known_bounds(self, refs: Sequence[str]) -> list[str]:
+        """Every day on which one of these tables gained something, ascending.
+
+        **These are the only days a cross-section can change.** Between two of
+        them nothing became public, so running the formula at any date in the gap
+        would produce the row that is already there. Read off the data rather
+        than from a calendar: a date grid would run thousands of identical passes
+        and still miss a filing that landed between two of its points.
+        """
+        seen: set[str] = set()
+        for ref in refs:
+            if not self.boundable(ref):
+                continue
+            where = ["known IS NOT NULL"]
+            if self.as_of is not None:
+                # **A screened pass gets screened bounds.** Read off the whole
+                # table, the loop would run a pass bounded at a day after the
+                # one being screened and stamp its rows with it -- the lookahead
+                # the as-of views exist to stop, arriving through the bound
+                # rather than through the data.
+                where.append(
+                    f"CAST(known AS DATE) <= CAST('{self.as_of}' AS DATE)")
+            df = self.query(
+                f"SELECT DISTINCT CAST(known AS DATE) AS k "
+                f"FROM {self._abs(phys(ref))} WHERE {' AND '.join(where)}")
+            if df.empty:
+                continue
+            seen.update(pd.to_datetime(df["k"]).dt.strftime("%Y-%m-%d").tolist())
+        return sorted(seen)
+
+    @contextlib.contextmanager
+    def bounded(self, refs: Sequence[str], bound: str):
+        """Shadow each table with what was public on `bound`, for this block only.
+
+        **A TEMP VIEW under the table's own physical name**, so the formula is
+        never rewritten. `metrics__pe` in somebody's SQL keeps resolving to
+        `metrics__pe`; while this is open that name is the bounded cross-section,
+        and when it closes the real table answers again. Rewriting the query
+        instead would mean parsing and editing SQL somebody else wrote, which is
+        the one thing a formula's author is entitled to be free of.
+
+        The inner reference is pinned to the **database as well as the schema**.
+        Pinned to the schema alone it says `main.metrics__pe` -- and DuckDB's temp
+        database has a schema called `main` too, so the view resolved to itself:
+        `Binder Error: infinite recursion detected`.
+        """
+        made: list[str] = []
+        with self._lock:
+            try:
+                for ref in refs:
+                    if not self.boundable(ref):
+                        continue
+                    self._bounded_view(ref, bound)
+                    made.append(phys(ref))
+                yield made
+            finally:
+                for name in made:
+                    with contextlib.suppress(Exception):
+                        self.con.execute(
+                            f'DROP VIEW IF EXISTS temp.main."{_ident(name)}"')
+
+    def _bounded_view(self, ref: str, bound: str) -> str:
+        """One table as of one publication day: each subject-date's latest vintage.
+
+        Latest, not all of them -- a restatement public by `bound` is what a
+        reader on that day would have been given, and handing the formula both
+        vintages would put one company in the cross-section twice.
+
+        The pick is `_current`'s, done here rather than read off the `now` view
+        because the clock has to be applied *before* the pick: asked the other way
+        round the answer is "which row is current today, and was that public on
+        the bound", which loses the earlier vintage entirely.
+        """
+        name = phys(ref)
+        hidden = self._engine_cols(name)
+        where = [f"CAST(known AS DATE) <= CAST('{bound}' AS DATE)"]
+        if self.as_of is not None:
+            # A screened pass is bounded twice and both bounds are real: the
+            # as-of keeps rows that had not landed yet out, and this keeps
+            # figures that were not public out of a peer's position.
+            col = self.time_column(ref, self._pit_overrides.get(ref))
+            if col is not None:
+                where.append(
+                    f"{self._instant(ref, col)} <= CAST('{self.as_of}' AS TIMESTAMP)")
+        inner = (f"SELECT * FROM {self._abs(name)} "
+                 f"WHERE {' AND '.join(where)}")
+        order = 'CAST(known AS DATE) DESC'
+        if SEQ_COL in hidden:
+            order += f', "{_ident(SEQ_COL)}" DESC'
+        drop = ", ".join(f'"{_ident(c)}"' for c in [*hidden, "_qanat_rn"])
+        body = (
+            f"SELECT * EXCLUDE ({drop}) FROM ("
+            f"SELECT *, row_number() OVER (PARTITION BY subject, date "
+            f'ORDER BY {order}) AS "_qanat_rn" FROM ({inner}) AS _t) AS _r '
+            f'WHERE "_qanat_rn" = 1'
+        )
+        self.con.execute(f'CREATE OR REPLACE TEMP VIEW "{_ident(name)}" AS {body}')
+        return name
+
+    def execute(self, sql: str, params: Sequence[Any] | None = None) -> None:
+        """Run a statement for its effect, on the writing connection.
+
+        `query` is the same call for a statement with an answer. This one exists
+        because a cross-sectional pass builds temp objects, and a temp object
+        belongs to the connection that made it -- so it has to be this one and
+        not `rcon`.
+        """
+        with self._lock:
+            self.con.execute(sql, list(params) if params else [])
+
+    def record_cross_section(self, metric: str, rows: pd.DataFrame) -> int:
+        """Keep who was in each cross-section, so a position can be explained.
+
+        **Replaced per (date, bound) rather than per metric.** A pass recomputes
+        every bound of the current formula, so the pairs it just computed are the
+        ones to overwrite -- and the pairs an older formula wrote keep their
+        anchors, because the rows they explain are still in the table and still
+        readable by a pinned version.
+        """
+        if rows is None or rows.empty:
+            return 0
+        self._meta()
+        where = self._meta_home
+        pair = "CAST(date AS VARCHAR) || '|' || CAST(bound AS VARCHAR)"
+        with self._lock:
+            self.con.register("_cross_section_in", rows)
+            try:
+                self.con.execute(
+                    f"DELETE FROM {where}{CROSS_SECTIONS} WHERE metric = ? AND {pair} IN "
+                    f"(SELECT DISTINCT {pair} FROM _cross_section_in)", [metric])
+                self.con.execute(
+                    f"INSERT INTO {where}{CROSS_SECTIONS} "
+                    f"SELECT ?, input, CAST(date AS DATE), CAST(bound AS DATE), "
+                    f"CAST(subject AS VARCHAR), CAST(value AS DOUBLE), "
+                    f"CAST(document AS VARCHAR), CAST(anchor AS DATE), CAST(? AS BIGINT) "
+                    f"FROM _cross_section_in", [metric, current_execution()])
+            finally:
+                self._release("_cross_section_in")
+        return len(rows)
+
+    def cross_section(self, metric: str, date: str, bound: str) -> list[dict[str, Any]]:
+        """The peers one cross-sectional value was measured against, with anchors.
+
+        Empty when this metric is not cross-sectional, or when the row predates
+        the bookkeeping -- which reads as *nothing is recorded* rather than as
+        *there were no peers*, and the caller is the one that says which.
+        """
+        self._meta()
+        try:
+            df = self.rcon.execute(
+                f"SELECT input, subject, value, document, "
+                f"CAST(anchor AS VARCHAR) AS anchor "
+                f"FROM {self._meta_home}{CROSS_SECTIONS} "
+                f"WHERE metric = ? AND CAST(date AS DATE) = CAST(? AS DATE) "
+                f"AND CAST(bound AS DATE) = CAST(? AS DATE) "
+                f"ORDER BY input, subject", [metric, date, bound]).df()
+        except Exception:  # noqa: BLE001 -- a store with no such log answers "nothing recorded"
+            return []
+        return _records(df)
 
     def close_pit(self) -> None:
         with self._lock:

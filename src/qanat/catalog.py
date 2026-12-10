@@ -600,7 +600,17 @@ def trace_value(store: Store, project: Project, mid: str, filer: str,
     A row whose `document` is not a filing this corpus holds -- a vendor series
     naming its batch -- has no filing to show, and saying so is better than
     showing one it did not come from.
+
+    **A cross-sectional metric gets its cross-section back as well.** A rank is a
+    position among peers, so the filing the row names explains the subject's own
+    input and nothing about the figures it was measured against -- the number on
+    its own is "trust me". `cross_section` is one entry per peer that was in the
+    bound-K cross-section: the peer, the figure of its that was used, the filing
+    that figure came from and `anchor`, the day that filing became public.
+    `bound` is K, which is this row's own `known`. `cross_section_note` says it
+    in one sentence a caller can repeat back.
     """
+    from qanat.cross_section import declared, sentence
     from qanat.reading import read_facts, resolve_filer
     from qanat.screen import metric_rows
 
@@ -634,6 +644,19 @@ def trace_value(store: Store, project: Project, mid: str, filer: str,
         # the day it became public, which is never after the as-of date.
         out["date"] = row.get("date")
         out["known"] = row.get("known")
+    if declared(project.definition(mid)):
+        # **The cross-section, read not re-derived.** The pass that computed the
+        # position recorded who was in it; recomputing here would explain the
+        # value with whatever the inputs hold today, which after any rebuild is
+        # a different cross-section than the one that produced the number.
+        peers = []
+        if row is not None and row.get("date") and row.get("known"):
+            peers = store.cross_section(project.metric_ref(mid),
+                                        str(row.get("date")), str(row.get("known")))
+        out["cross_sectional"] = True
+        out["bound"] = None if row is None else row.get("known")
+        out["cross_section"] = peers
+        out["cross_section_note"] = sentence(mid, out["bound"], peers)
     if version:
         out["version"] = version
     return out
