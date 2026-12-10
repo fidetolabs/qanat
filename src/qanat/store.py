@@ -1517,6 +1517,8 @@ class Store:
         execution, written = current_execution(), 0
         held = "CAST(NULL AS BIGINT)" if execution is None else f"CAST({int(execution)} AS BIGINT)"
         with self._lock:
+            if key:
+                self._refuse_a_colliding_pass(ref, select_sql, key)
             try:
                 if not self._exists(name):
                     stamped = (
@@ -1587,6 +1589,53 @@ class Store:
                 self._now_view(ref)
                 if self.as_of is not None:
                     self._shadow(ref)
+
+    def _refuse_a_colliding_pass(self, ref: str, select_sql: str,
+                                 key: Sequence[str]) -> None:
+        """Refuse a keyed SQL pass whose own rows disagree under one key.
+
+        `sql_append` never replaces -- it adds beside -- and the `now` view then
+        answers the newest row per key. That is right for a **correction**, which
+        arrives in a later pass. It is wrong for two rows in the SAME pass: they
+        both land, the pass reports both, and the `now` view shows one, so the
+        other figure is counted in the run log and unreadable through the table's
+        own name. Measured before this check, over both store kinds:
+        `reported=2 read=1 physical_table=2`.
+
+        `Store.write` already refuses this (`_one_row_per_key`); this is the third
+        path, the one every SQL metric takes. See
+        `fdtl-kb/issues/a-keyed-sql-metric-pass-reports-rows-it-cannot-read-back.md`.
+
+        Rows that are wholly identical still collapse -- the same bound as `write`,
+        so the refusal is on the disagreement and not on the repetition.
+        """
+        offered = [c for c in self._columns_of(select_sql) if c not in ENGINE_COLS]
+        missing = [k for k in key if k not in offered]
+        if missing:
+            raise ValueError(
+                f"{ref}: key names {', '.join(missing)}, which the rows this pass "
+                f"computed do not have. They have {', '.join(offered)}"
+            )
+        keys = ", ".join(f'"{_ident(k)}"' for k in key)
+        data = ", ".join(f'"{_ident(c)}"' for c in offered)
+        shown = ", ".join(f'CAST("{_ident(k)}" AS VARCHAR)' for k in key)
+        clash = [row[0] for row in self.con.execute(
+            f"SELECT concat_ws(' · ', {shown}) FROM "
+            f"(SELECT DISTINCT {data} FROM ({select_sql}) AS _o) AS _d "
+            f"GROUP BY {keys} HAVING count(*) > 1"
+        ).fetchall()]
+        if not clash:
+            return
+        head = "; ".join(clash[:3]) + (f"; and {len(clash) - 3} more"
+                                      if len(clash) > 3 else "")
+        raise ValueError(
+            f"{ref}: {len(clash)} key value(s) arrive more than once in one pass "
+            f"with different rows, so the key does not identify a row. An append "
+            f"would land both, report both, and answer one of them -- the other "
+            f"figure would be counted and unreadable. Key: {', '.join(key)}. "
+            f"Colliding: {head}. Widen the key to a column that tells those rows "
+            f"apart."
+        )
 
     def _columns_of(self, select_sql: str) -> list[str]:
         """The column names a SELECT would produce, without running it for rows.

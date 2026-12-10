@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### A keyed SQL metric pass no longer counts a row it cannot read back
+
+**`Store.sql_append` is the path every SQL metric takes, and it deduped by key not at all**, so the
+refusal that landed for `two-filings-on-one-day-collide-on-a-subject-date-key` — which lives in
+`Store.write` — did not cover it. Two rows arriving under one key with different figures both
+landed, the pass reported both, and the `now` view answered one of them. Measured over both store
+kinds on a fixture of one filer, one date, two filings: `reported=2 read=1 physical_table=2`, so a
+figure was counted in the run log and unreachable through the table's own name. That also settles
+the question the issue left open: the second row is stored and hidden, not lost on the way in.
+
+Now refused, naming the colliding key values and the key, with nothing landed — on the create path
+as well as the append path, and a pass whose rows lack a key column says so instead of reaching a
+binder error. **The bound is the same as `write`'s**: a collision *inside one pass* is a key that
+does not identify a row, while the same key arriving in a *later* pass with a different figure is a
+correction, which is what `sql_append` exists for and still appends beside the old row. Remove the
+check and exactly 6 tests fail, 3 per store kind. Suite 759 passed (was 747 + 12 new); ruff clean.
+
+Closes fdtl-kb issue a-keyed-sql-metric-pass-reports-rows-it-cannot-read-back
+
 ### A rank is bounded by its peers' filings, and it says who they were
 
 **A rank's value is a position in a whole date's cross-section, so it depends on every peer's
