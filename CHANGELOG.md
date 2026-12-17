@@ -60,7 +60,7 @@ to a cross-sectional input never reaches the row it should move, so after a rest
 two subjects out of two both read rank 2
 (`a-corrected-cross-section-never-reaches-the-row-it-should-move`).
 
-Closes fdtl-kb issue a-pinned-metric-read-gets-a-cross-section-that-did-not-produce-it
+Closes internal issue a-pinned-metric-read-gets-a-cross-section-that-did-not-produce-it
 
 ### A cross-sectional pass under a screen is measured, not reasoned about
 
@@ -86,7 +86,7 @@ refusal leaves the future row it caught in the table
 cross-sectional metric can be explained by a cross-section that did not produce it
 (`a-pinned-metric-read-gets-a-cross-section-that-did-not-produce-it`).
 
-Closes fdtl-kb issue a-cross-sectional-pass-under-a-screen-has-no-test
+Closes internal issue a-cross-sectional-pass-under-a-screen-has-no-test
 
 ### A keyed SQL metric pass no longer counts a row it cannot read back
 
@@ -105,7 +105,7 @@ does not identify a row, while the same key arriving in a *later* pass with a di
 correction, which is what `sql_append` exists for and still appends beside the old row. Remove the
 check and exactly 6 tests fail, 3 per store kind. Suite 759 passed (was 747 + 12 new); ruff clean.
 
-Closes fdtl-kb issue a-keyed-sql-metric-pass-reports-rows-it-cannot-read-back
+Closes internal issue a-keyed-sql-metric-pass-reports-rows-it-cannot-read-back
 
 ### A rank is bounded by its peers' filings, and it says who they were
 
@@ -153,7 +153,7 @@ pass and exactly 7 tests fail; delete the cross-section assembly from `trace_met
 exactly 2 fail, both of them calls through the dispatcher rather than library reads. Suite 747
 passed; ruff clean.
 
-Closes fdtl-kb issue a-rank-as-of-a-date-can-embed-a-peer-value-that-was-not-public-then
+Closes internal issue a-rank-as-of-a-date-can-embed-a-peer-value-that-was-not-public-then
 
 ### A key that cannot tell two rows apart says so
 
@@ -204,7 +204,7 @@ scheduled pass is not.
 Held by `tests/test_dropping.py` over both store kinds, including the issue's own reproduction end
 to end: edit the starter transform to select a new column, watch the pass fail naming `drop_table`,
 drop the table, run the definition again, and the column is there with every row back.
-Closes `fdtl-kb/issues/a-rebuild-of-one-metric-table-has-no-door.md`.
+Closes `internal issue: a-rebuild-of-one-metric-table-has-no-door.md`.
 
 ### An append that cannot carry a column says so
 
@@ -223,7 +223,7 @@ kinds, and by the end-to-end reproduction from the issue: thin `metrics.net_marg
 `subject · date · value`, run the starter transform, and the pass now fails instead of answering
 `ok` with `rows=0`. Removing the check fails exactly those two tests.
 
-Closes `fdtl-kb/issues/an-append-writes-a-new-column-into-a-void.md`. The issue's second half — a
+Closes `internal issue: an-append-writes-a-new-column-into-a-void.md`. The issue's second half — a
 person told to rebuild one metric table has no CLI or MCP verb that drops it, since `store.drop` is
 reachable only through `plan(prune=true)` — is **not** fixed here and is filed separately.
 
@@ -851,7 +851,7 @@ It asserts it checked at least four such lines, so deleting the tables is not a 
 ### Smaller
 
 - **The `sql` extra is gone.** It held `sqlalchemy` for the SQL connector that 0.12.0 deleted, and
-  nothing in the package has imported it since. `pip install qanat-fdtl[sql]` no longer resolves.
+  nothing in the package has imported it since. The former SQL extra no longer resolves.
 - `CONTRIBUTING.md` listed a `migrate` verb the CLI does not have -- a 0.10.x project is refused at
   load with the keys it got wrong named -- and listed `metrics.yaml` as a live job file. It now
   names `filters.yaml` and `universes/<id>.csv` instead.
@@ -951,7 +951,7 @@ project. The folders with a `qanat.yaml` are the list; nothing else records it.
 - **The SEC contact is set per project**, in `.qanat/settings.yaml`. It feeds the
   `${SEC_USER_AGENT}` the scaffold already writes, so two projects can send two
   contacts, and it wins over the shell's. `.qanat/` ignores itself in git.
-- **Two themes**, FidetoLabs white (as before) and FidetoLabs dark, kept in
+- **Two themes**, white (as before) and dark, kept in
   `.qanat-home.yaml` beside the projects.
 
 **Over MCP a session works in one project.** Five tools work on the home folder:
@@ -1889,7 +1889,7 @@ an untested major reached users, and the job is what earns the next widening.
 
 ### A fresh install could not write, because the floor moved
 
-`uv tool install qanat-fdtl` resolves dependencies fresh and ignores `uv.lock`.
+Installing from the package index with `uv tool install` resolves dependencies fresh and ignores `uv.lock`.
 `duckdb>=1.0` had no upper bound, so an installed user got **duckdb 2.0.0** while
 the lockfile pinned 1.5.5 and all three CI jobs ran `uv sync --frozen`. **The code
 that shipped was never run against the DuckDB it shipped on.**
@@ -1913,7 +1913,7 @@ in a `finally` block — so the write landed and the caller was told it failed.
 contradicted each other about one table, and re-running never cleared it.
 
 `duckdb` is now capped at `>=1.0,<2`, which is the whole of this release: no code
-changed, so anyone already stuck can `uv tool upgrade qanat-fdtl` and write
+changed, so anyone already stuck could upgrade the installed tool and write
 again. The undrained reads are a real defect in `store.py` and are fixed next,
 along with the CI gap that made a major bump invisible — `--frozen` everywhere
 cannot fail on a dependency it never resolves.
@@ -3610,8 +3610,7 @@ it and says which column is missing and what the table actually holds.
 
 ## 0.1.0 — 2026-09-05
 
-First packaged release. Published to PyPI as
-[`qanat-fdtl`](https://pypi.org/project/qanat-fdtl/0.1.0/).
+First packaged release. It was published to PyPI under the former distribution name.
 
 ### Provenance note
 
@@ -3628,19 +3627,11 @@ package:
 2. **The published artifacts were never rebuilt or replaced.** What is on PyPI
    is exactly what was uploaded on 2026-09-05.
 
-The source tree is unchanged, and that is verifiable. The `v0.1.0` tag points at
-a commit whose tree is byte-identical to the published sdist:
+The source tree at `v0.1.0` matches the original source distribution.
 
-```bash
-git checkout v0.1.0
-pip download qanat-fdtl==0.1.0 --no-binary :all: --no-deps
-tar xzf qanat_fdtl-0.1.0.tar.gz
-diff -r qanat_fdtl-0.1.0 . -x .git -x PKG-INFO   # no differences
-```
+Original file digests for 0.1.0:
 
-PyPI file digests for 0.1.0:
-
-| file | sha256 |
+| Artifact | SHA-256 |
 | --- | --- |
-| `qanat_fdtl-0.1.0.tar.gz` | `42cbcb9939f5f0486fb665c918a73700ae4b41956119ffabaeff41f9081e2325` |
-| `qanat_fdtl-0.1.0-py3-none-any.whl` | `da87e5baff12423a13445d9b8b76150e9c0ccceca2a57cf6db3cbe44196c0dfa` |
+| Source distribution | `42cbcb9939f5f0486fb665c918a73700ae4b41956119ffabaeff41f9081e2325` |
+| Wheel | `da87e5baff12423a13445d9b8b76150e9c0ccceca2a57cf6db3cbe44196c0dfa` |

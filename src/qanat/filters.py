@@ -15,7 +15,7 @@ A reader who wants their own keeps it in their own client and sends the clauses.
 
 This reverses `nothing here stores a filter`. That rule was right while nothing
 did -- the name came back unread -- and it is gone because now something does:
-fdtl-kb `qanat-keeps-the-operators-filters-in-filters-yaml`.
+Internal decision `qanat-keeps-the-operators-filters-in-filters-yaml`.
 
 ## No version number
 

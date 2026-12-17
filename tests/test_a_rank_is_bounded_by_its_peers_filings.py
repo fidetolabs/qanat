@@ -1,6 +1,6 @@
 """A rank as of a date, built from what its peers had published by then.
 
-`fdtl-kb/issues/a-rank-as-of-a-date-can-embed-a-peer-value-that-was-not-public-then.md`:
+`internal issue: a-rank-as-of-a-date-can-embed-a-peer-value-that-was-not-public-then.md`:
 a rank's value is a position in a whole date's cross-section, so it depends on
 every peer's figure -- and those peers file on their own days. The row carries
 one `document` and one `known`, computed from the ranked subject's own input, so

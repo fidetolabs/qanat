@@ -1,6 +1,6 @@
 """A keyed SQL metric pass may not report rows it cannot read back.
 
-`fdtl-kb/issues/a-keyed-sql-metric-pass-reports-rows-it-cannot-read-back.md`.
+`internal issue: a-keyed-sql-metric-pass-reports-rows-it-cannot-read-back.md`.
 `Store.sql_append` is the path every SQL metric takes (`runner.py:202`), and the
 refusal that landed for `two-filings-on-one-day-collide-on-a-subject-date-key`
 covers `Store.write` only. Two rows arriving under one key with different figures

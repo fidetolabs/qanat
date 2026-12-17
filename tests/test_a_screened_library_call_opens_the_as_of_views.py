@@ -1,6 +1,6 @@
 """`run_definition(..., as_of=D)` is screened, so it reads the graph as of `D`.
 
-`fdtl-kb/issues/a-screened-run-leaves-the-future-row-its-refusal-caught.md`
+`internal issue: a-screened-run-leaves-the-future-row-its-refusal-caught.md`
 names two ways in. This file holds the second one: `runner.run` opened the
 as-of views and `run_definition` did not, so the SAME argument meant two
 different things depending on which door a caller took. Called directly, a

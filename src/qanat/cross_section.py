@@ -8,7 +8,7 @@ which is exactly right for *price / diluted EPS* and cannot describe a
 cross-section at all. So the bound that makes an as-of read honest was being
 computed from one input of many, and a rank read as of a date could embed a peer
 figure nobody could see yet. That is
-`fdtl-kb/issues/a-rank-as-of-a-date-can-embed-a-peer-value-that-was-not-public-then.md`.
+`internal issue: a-rank-as-of-a-date-can-embed-a-peer-value-that-was-not-public-then.md`.
 
 ## The ruling: use the latest each peer had, not the one from the future
 

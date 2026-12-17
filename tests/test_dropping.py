@@ -6,7 +6,7 @@ would append to, and says the table has to be rebuilt -- and until `drop_table`
 there was no subcommand and no tool that dropped one named table. `Store.drop`
 was reachable only through `plan`'s `prune` flag, which is for orphans nothing
 produces, so the one table a live transform writes was exactly what prune would
-not touch. See `fdtl-kb/issues/a-rebuild-of-one-metric-table-has-no-door.md`.
+not touch. See `internal issue: a-rebuild-of-one-metric-table-has-no-door.md`.
 
 So the test that matters here is the whole sequence, not the verb: the append
 refuses, the table is dropped, the definition runs again, and the column the

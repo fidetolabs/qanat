@@ -8,7 +8,7 @@ rebuilt. Nothing could rebuild one. `Store.drop` was reachable only through
 `plan`'s `prune` flag, which drops **orphans**: tables no definition writes. A
 table a live transform writes is precisely what prune leaves alone, so the
 remedy named in the error was unreachable from either door. See
-`fdtl-kb/issues/a-rebuild-of-one-metric-table-has-no-door.md`.
+`internal issue: a-rebuild-of-one-metric-table-has-no-door.md`.
 
 **It is a verb and not an automatic rebuild**, which was the other option:
 letting a keyed append rewrite the table whenever the incoming columns are a

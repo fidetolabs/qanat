@@ -1,6 +1,6 @@
 """An append may not drop a column the caller just asked for.
 
-`fdtl-kb/issues/an-append-writes-a-new-column-into-a-void.md`: change a transform to
+`internal issue: an-append-writes-a-new-column-into-a-void.md`: change a transform to
 select a new column, run it, and the pass reported `ok` while the column went nowhere.
 `runner` writes `mode="append"` whenever a transform is keyed — and a metric is keyed by
 definition — so every metric rebuild is an append, and the append path lined the incoming

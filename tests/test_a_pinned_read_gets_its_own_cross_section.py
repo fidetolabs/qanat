@@ -1,6 +1,6 @@
 """A pinned read is explained by the cross-section that produced it, or by none.
 
-`fdtl-kb/issues/a-pinned-metric-read-gets-a-cross-section-that-did-not-produce-it.md`:
+`internal issue: a-pinned-metric-read-gets-a-cross-section-that-did-not-produce-it.md`:
 `Store.record_cross_section` replaces the anchor log per `(metric, date, bound)`,
 and `Store.cross_section` read it back with **no execution filter** -- so a
 reparse plus an edited formula that recomputes the same `(date, bound)` pairs
@@ -203,7 +203,7 @@ def test_the_unpinned_read_still_gets_the_cross_section_that_produced_it(reparse
     corrected row for: its rank among {30.0, 50.0} ascending is 2.0, and the
     cross-section handed back holds exactly those two figures. A's row was *not*
     corrected by that pass, and that is its own defect --
-    `fdtl-kb/issues/a-corrected-cross-section-never-reaches-the-row-it-should-move.md`.
+    `internal issue: a-corrected-cross-section-never-reaches-the-row-it-should-move.md`.
     """
     store, project, _root, _v1 = reparsed
 

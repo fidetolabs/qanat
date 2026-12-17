@@ -1549,7 +1549,7 @@ class Store:
                 # nothing and the column was not there. `write` already refused both
                 # directions on its own append paths; this third path, the one every SQL
                 # metric takes, did not. See
-                # `fdtl-kb/issues/an-append-writes-a-new-column-into-a-void.md`.
+                # `internal issue: an-append-writes-a-new-column-into-a-void.md`.
                 offered = [
                     c for c in self._columns_of(select_sql) if c not in ENGINE_COLS
                 ]
@@ -1604,7 +1604,7 @@ class Store:
 
         `Store.write` already refuses this (`_one_row_per_key`); this is the third
         path, the one every SQL metric takes. See
-        `fdtl-kb/issues/a-keyed-sql-metric-pass-reports-rows-it-cannot-read-back.md`.
+        `internal issue: a-keyed-sql-metric-pass-reports-rows-it-cannot-read-back.md`.
 
         Rows that are wholly identical still collapse -- the same bound as `write`,
         so the refusal is on the disagreement and not on the repetition.

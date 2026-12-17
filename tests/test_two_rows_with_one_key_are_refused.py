@@ -1,6 +1,6 @@
 """Two rows arriving with one key, carrying different figures, may not land silently.
 
-`fdtl-kb/issues/two-filings-on-one-day-collide-on-a-subject-date-key.md`: `filing_tone`
+`internal issue: two-filings-on-one-day-collide-on-a-subject-date-key.md`: `filing_tone`
 and `risk_tone` in `qanat-check` are keyed `[subject, date]` and hold one row per filing,
 so a filer that publishes twice on one day writes two rows under one key. The store's
 keyed write then did `drop_duplicates(subset=key, keep="last")` and **a filing's figure

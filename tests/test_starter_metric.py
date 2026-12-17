@@ -635,7 +635,7 @@ def test_rebuilding_the_table_makes_it_readable_again(filled):
     That used to be **silent** -- the pass reported `ok`, the two new columns were
     dropped on the way in, and the read stayed refused with nothing saying the
     rebuild had not taken
-    (`fdtl-kb/issues/an-append-writes-a-new-column-into-a-void.md`). The pass now
+    (`internal issue: an-append-writes-a-new-column-into-a-void.md`). The pass now
     fails and names the columns, which is what tells somebody to drop the table.
     """
     from qanat.screen import ScreenError, metric_values

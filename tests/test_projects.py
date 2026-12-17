@@ -392,18 +392,18 @@ def test_the_projects_own_contact_wins_and_the_shell_is_the_fallback(tmp_path: P
     ws.create("mine")
     ws.create("bare")
     monkeypatch.setenv("SEC_USER_AGENT", "Shell shell@example.com")
-    save_user_agent(home / "mine", "Fideto dev@fidetolabs.com")
+    save_user_agent(home / "mine", "Example Research dev@example.com")
 
     scaffolded = IngestionJobDefinition(id="filings", to=["raw.documents"], connector="sec",
                                         options={"user_agent": "${SEC_USER_AGENT}"})
-    assert user_agent(scaffolded, home / "mine") == "Fideto dev@fidetolabs.com", \
+    assert user_agent(scaffolded, home / "mine") == "Example Research dev@example.com", \
         "the project's own contact wins over the shell's"
     assert user_agent(scaffolded, home / "bare") == "Shell shell@example.com", \
         "and the shell is what a project with none falls back to"
 
     no_option = IngestionJobDefinition(id="filings", to=["raw.documents"], connector="sec",
                                        options={})
-    assert user_agent(no_option, home / "mine") == "Fideto dev@fidetolabs.com"
+    assert user_agent(no_option, home / "mine") == "Example Research dev@example.com"
     assert user_agent(no_option, home / "bare") == "Shell shell@example.com"
 
     literal = IngestionJobDefinition(id="filings", to=["raw.documents"], connector="sec",
@@ -421,7 +421,7 @@ def test_a_contact_that_cannot_work_is_refused_when_it_is_set(tmp_path: Path):
     Workspace(home).create("a")
     root = home / "a"
     for bad, says in (("", "no contact there to set"),
-                      ("Fideto", "carries no email address"),
+                      ("Example Research", "carries no email address"),
                       ("your name you@example.com", "is a placeholder")):
         with pytest.raises(ProjectsError, match=says) as raised:
             save_user_agent(root, bad)
@@ -457,17 +457,17 @@ def test_a_tool_sets_the_contact_and_writes_only_its_own_small_file(tmp_path: Pa
         out = mcp._dispatch(
             session, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                       "params": {"name": "set_sec_contact",
-                                 "arguments": {"contact": "Fideto dev@fidetolabs.com"}}},
+                                 "arguments": {"contact": "Example Research dev@example.com"}}},
             mcp.tools_for("full"))
         said = json.loads(out["result"]["content"][0]["text"])
     finally:
         session.close()
 
     settings_file = root / ".qanat" / "settings.yaml"
-    assert said["sec_contact"] == "Fideto dev@fidetolabs.com"
+    assert said["sec_contact"] == "Example Research dev@example.com"
     # It reports the path it wrote, and that path is plain text somebody can read.
     assert said["wrote"] == str(settings_file)
-    assert settings_file.read_text() == "user_agent: Fideto dev@fidetolabs.com\n"
+    assert settings_file.read_text() == "user_agent: Example Research dev@example.com\n"
 
     after = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
     assert set(after) - set(before) == {Path(".qanat") / "settings.yaml"}, \
@@ -504,7 +504,7 @@ def test_setting_a_contact_is_a_write_and_a_reader_cannot_make_it(tmp_path: Path
         out = mcp._dispatch(
             session, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                       "params": {"name": "set_sec_contact",
-                                 "arguments": {"contact": "Fideto dev@fidetolabs.com"}}},
+                                 "arguments": {"contact": "Example Research dev@example.com"}}},
             mcp.tools_for("research"))
     finally:
         session.close()
@@ -579,7 +579,7 @@ def test_a_project_that_loses_its_contact_asks_again(tmp_path: Path, monkeypatch
     Workspace(home).create("a")
     root = home / "a"
     monkeypatch.delenv("SEC_USER_AGENT", raising=False)
-    save_user_agent(root, "fideto fidetolabs@gmail.com")
+    save_user_agent(root, "Example Research sec@example.com")
 
     def asked() -> str | None:
         session = mcp.Session(str(root))
@@ -623,7 +623,7 @@ def test_a_project_with_a_working_contact_never_asks(tmp_path: Path, monkeypatch
     Workspace(home).create("a")
     root = home / "a"
     monkeypatch.delenv("SEC_USER_AGENT", raising=False)
-    save_user_agent(root, "fideto fidetolabs@gmail.com")
+    save_user_agent(root, "Example Research sec@example.com")
 
     session = mcp.Session(str(root))
     try:
@@ -641,7 +641,7 @@ def test_a_project_with_a_working_contact_never_asks(tmp_path: Path, monkeypatch
         # The shell's contact is a contact too: a project falling back to it is
         # not asked either.
         (root / ".qanat" / "settings.yaml").write_text("{}\n")
-        monkeypatch.setenv("SEC_USER_AGENT", "fideto fidetolabs@gmail.com")
+        monkeypatch.setenv("SEC_USER_AGENT", "Example Research sec@example.com")
         out = mcp._dispatch(
             session, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                       "params": {"name": "list_tables", "arguments": {}}},
@@ -672,7 +672,7 @@ def test_a_new_project_asks_for_a_contact_in_its_own_output(tmp_path: Path, monk
     assert " ".join(said.split()).count(" ".join(ASKING.split())) == 1
 
     # And a project that has one is not asked again on the way in.
-    save_user_agent(target, "fideto fidetolabs@gmail.com")
+    save_user_agent(target, "Example Research sec@example.com")
     assert cmd_init(SimpleNamespace(directory=str(target), name=None, force=True,
                                    store=None, demo=False)) == 0
     assert "Who is pulling" not in capsys.readouterr().out

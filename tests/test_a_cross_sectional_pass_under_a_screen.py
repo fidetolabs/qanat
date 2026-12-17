@@ -1,6 +1,6 @@
 """A cross-sectional pass run under a screen, measured rather than reasoned about.
 
-`fdtl-kb/issues/a-cross-sectional-pass-under-a-screen-has-no-test.md`. `b33df78`
+`internal issue: a-cross-sectional-pass-under-a-screen-has-no-test.md`. `b33df78`
 made a cross-sectional metric run once per `known` bound, and a screen as of a
 date is a single point-in-time pass. The two together had **no test**: the only
 screened coverage in the suite is the look-ahead battery over per-subject
@@ -15,7 +15,7 @@ two, the later bound must not run at all.
 **Driven through `runner.run`, which is the door the product uses** -- the
 `run_project` tool and the CLI both call it, and it is what opens the as-of
 views. `run_definition(..., as_of=...)` alone does not open them, which is
-`fdtl-kb/issues/a-screened-run-leaves-the-future-row-its-refusal-caught.md`.
+`internal issue: a-screened-run-leaves-the-future-row-its-refusal-caught.md`.
 
 `Store.known_bounds` is the guard the code names, and it turns out **not to be
 the only one**: delete its `as_of` clamp alone and all five tests still pass,
@@ -33,7 +33,7 @@ on a cross-sectional metric -- is NOT covered here. It was measured instead, and
 it leaks**: pinned to the first formula's digest, the value stays 2.0 while the
 cross-section reports the peer's corrected figure of 50.0, which cannot produce
 a rank of 2 against 30.0. Filed as
-`fdtl-kb/issues/a-pinned-metric-read-gets-a-cross-section-that-did-not-produce-it.md`.
+`internal issue: a-pinned-metric-read-gets-a-cross-section-that-did-not-produce-it.md`.
 """
 
 from __future__ import annotations

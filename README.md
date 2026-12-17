@@ -131,4 +131,4 @@ Release notes are in
 [CHANGELOG.md](https://github.com/stlavocado/qanat/blob/main/CHANGELOG.md).
 Pull requests welcome —
 [CONTRIBUTING.md](https://github.com/stlavocado/qanat/blob/main/CONTRIBUTING.md).
-MIT licensed. Copyright (c) 2026 fidetolabs.
+Licensed under the [MIT License](LICENSE).
