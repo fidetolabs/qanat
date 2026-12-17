@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.13.1
+
+### Install Qanat from GitHub
+
+Qanat now installs from a GitHub tag. The distribution metadata is named
+qanat-mcp and the command remains qanat. The automatic PyPI upload workflow
+has been removed; existing releases remain available for past installs.
 
 ### A screened run through the library door reads the past, like one through the CLI
 

@@ -16,7 +16,7 @@ which group it is asking about.
 ## Run it
 
 ```bash
-pip install 'qanat-fdtl[prices]'                    # the prices extra brings yfinance
+uv tool install 'qanat-mcp[prices] @ git+https://github.com/stlavocado/qanat.git@v0.13.1'
 export SEC_USER_AGENT="Jane Doe jane@example.com"   # ← your own: EDGAR refuses an
                                                     # anonymous request, and Qanat
                                                     # refuses a placeholder

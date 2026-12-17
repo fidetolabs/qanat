@@ -10,7 +10,6 @@
 
 <p align="center">
   <a href="https://github.com/stlavocado/qanat/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-a2e65d?style=flat-square"></a>
-  <a href="https://pypi.org/project/qanat-fdtl/"><img alt="PyPI" src="https://img.shields.io/pypi/v/qanat-fdtl?style=flat-square&color=a2e65d"></a>
   <a href="https://github.com/stlavocado/qanat/blob/main/pyproject.toml"><img alt="Python" src="https://img.shields.io/badge/python-3.10%2B-a2e65d?style=flat-square"></a>
   <a href="#limits"><img alt="Status" src="https://img.shields.io/badge/status-beta-e8c069?style=flat-square"></a>
   <a href="https://discord.gg/JUmwATScS8"><img alt="Discord members" src="https://img.shields.io/badge/dynamic/json?logo=discord&logoColor=white&label=Discord&query=%24.approximate_member_count&url=https%3A%2F%2Fdiscord.com%2Fapi%2Fv10%2Finvites%2FJUmwATScS8%3Fwith_counts%3Dtrue&color=5865F2&style=flat-square"></a>
@@ -39,16 +38,18 @@ what to do about it.
 
 ## Install
 
+Install directly from GitHub using [uv](https://docs.astral.sh/uv/getting-started/installation/).
+The tag pins the version the MCP client will run.
+
 ```bash
-uv tool install qanat-fdtl                 # or: pip install qanat-fdtl
-qanat init my-research --demo && cd my-research
+uv tool install "git+https://github.com/stlavocado/qanat.git@v0.13.1"
+qanat init my-research && cd my-research
 claude mcp add qanat -- qanat mcp --scope research
 ```
 
-That is the whole setup. The demo pulls a few real 10-K filings and reads the
-numbers out of them in under a minute. No API key, no account — EDGAR only wants
-a contact address, and Qanat asks you for one on the way in. Give your agent a
-name and an email and it records them with `set_sec_contact`.
+The project starts empty. Before fetching filings, give your agent a name and
+an email for SEC EDGAR. The agent records the contact with
+`set_sec_contact`. Then ask it to find and ingest filings.
 
 Any MCP client works: the command is `qanat mcp`, run with the project folder as
 its working directory.

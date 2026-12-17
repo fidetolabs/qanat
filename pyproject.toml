@@ -3,8 +3,8 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "qanat-fdtl"
-version = "0.13.0"
+name = "qanat-mcp"
+version = "0.13.1"
 description = "A data platform for processing metrics from filings. It reads company filings, computes the metrics you define, and answers as of any past date. Delivered as an MCP server."
 readme = "README.md"
 license = { file = "LICENSE" }

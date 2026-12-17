@@ -10,7 +10,7 @@
         from: "2021-01-01"
         to:   "2026-12-31"
 
-Install with the extra: `pip install qanat-fdtl[prices]`.
+Install Qanat from GitHub with the `prices` extra; see the SEC example README.
 
 **Read this before putting it in anything you sell.** `yfinance` is not an API
 with a contract behind it. It reads Yahoo's own endpoints, and Yahoo's terms do
@@ -94,7 +94,7 @@ def _require():
     except ModuleNotFoundError:
         raise ValueError(
             "the yfinance connector needs the `prices` extra: "
-            "pip install 'qanat-fdtl[prices]'"
+            "see the GitHub install command in examples/sec-10k/README.md"
         ) from None
     return yfinance
 

@@ -15,7 +15,7 @@ try:
     from importlib.metadata import PackageNotFoundError
     from importlib.metadata import version as _version
 
-    __version__ = _version("qanat-fdtl")
+    __version__ = _version("qanat-mcp")
 except PackageNotFoundError:  # a checkout that was never installed
     __version__ = "0.0.0+dev"
 
