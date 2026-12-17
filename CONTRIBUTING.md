@@ -9,7 +9,7 @@ holds it. Read that before changing behaviour; read this for where things live.
 ## Local development
 
 ```bash
-git clone https://github.com/fidetolabs/qanat.git && cd qanat
+git clone https://github.com/stlavocado/qanat.git && cd qanat
 uv sync --extra dev
 
 qanat init demo && cd demo

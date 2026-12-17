@@ -9,7 +9,7 @@
 # so it goes in as a *pending* publisher at pypi.org/manage/account/publishing/:
 #
 #     PyPI project name   qanat-fdtl        (the distribution, not the command)
-#     Owner               fidetolabs
+#     Owner               stlavocado
 #     Repository          qanat
 #     Workflow            release.yml
 #     Environment         pypi
