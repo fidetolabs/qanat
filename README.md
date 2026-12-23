@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/stlavocado/qanat/main/assets/hero.jpg" alt="A qanat cut open: shaft mouths and fields on the surface, the tunnel running beneath them, and a man walking it" width="560">
+  <img src="assets/hero.jpg" alt="A qanat cut open: shaft mouths and fields on the surface, the tunnel running beneath them, and a man walking it" width="560">
 </p>
 
 <h1 align="center">Qanat</h1>
@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/stlavocado/qanat/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-a2e65d?style=flat-square"></a>
-  <a href="https://github.com/stlavocado/qanat/blob/main/pyproject.toml"><img alt="Python" src="https://img.shields.io/badge/python-3.10%2B-a2e65d?style=flat-square"></a>
+  <a href="https://github.com/fidetolabs/qanat/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-a2e65d?style=flat-square"></a>
+  <a href="https://github.com/fidetolabs/qanat/blob/main/pyproject.toml"><img alt="Python" src="https://img.shields.io/badge/python-3.10%2B-a2e65d?style=flat-square"></a>
   <a href="#limits"><img alt="Status" src="https://img.shields.io/badge/status-beta-e8c069?style=flat-square"></a>
   <a href="https://discord.gg/JUmwATScS8"><img alt="Discord members" src="https://img.shields.io/badge/dynamic/json?logo=discord&logoColor=white&label=Discord&query=%24.approximate_member_count&url=https%3A%2F%2Fdiscord.com%2Fapi%2Fv10%2Finvites%2FJUmwATScS8%3Fwith_counts%3Dtrue&color=5865F2&style=flat-square"></a>
 </p>
@@ -42,7 +42,7 @@ Install directly from GitHub using [uv](https://docs.astral.sh/uv/getting-starte
 The tag pins the version the MCP client will run.
 
 ```bash
-uv tool install "git+https://github.com/stlavocado/qanat.git@v0.13.1"
+uv tool install "git+https://github.com/fidetolabs/qanat.git@v0.13.1"
 qanat init my-research && cd my-research
 claude mcp add qanat -- qanat mcp --scope research
 ```
@@ -92,7 +92,7 @@ the pipeline by accident.
 ## Limits
 
 **It is beta.** It works for my own use and few other people have run it. If
-something breaks, open an [issue](https://github.com/stlavocado/qanat/issues) or
+something breaks, open an [issue](https://github.com/fidetolabs/qanat/issues) or
 say so on [Discord](https://discord.gg/JUmwATScS8).
 
 **It cannot place an order,** and no agent it serves ever will.
@@ -114,21 +114,21 @@ risk.
 
 ## Docs
 
-[dataflow.md](https://github.com/stlavocado/qanat/blob/main/docs/dataflow.md) —
+[dataflow.md](https://github.com/fidetolabs/qanat/blob/main/docs/dataflow.md) —
 a filing becomes a number, end to end ·
-[agents.md](https://github.com/stlavocado/qanat/blob/main/docs/agents.md) — the
+[agents.md](https://github.com/fidetolabs/qanat/blob/main/docs/agents.md) — the
 tool surface ·
-[flows.md](https://github.com/stlavocado/qanat/blob/main/docs/flows.md) — why
+[flows.md](https://github.com/fidetolabs/qanat/blob/main/docs/flows.md) — why
 each tool exists ·
-[contract.md](https://github.com/stlavocado/qanat/blob/main/docs/contract.md) —
+[contract.md](https://github.com/fidetolabs/qanat/blob/main/docs/contract.md) —
 the pipeline rules ·
-[words.md](https://github.com/stlavocado/qanat/blob/main/docs/words.md) — the
+[words.md](https://github.com/fidetolabs/qanat/blob/main/docs/words.md) — the
 vocabulary ·
-[examples/sec-10k](https://github.com/stlavocado/qanat/tree/main/examples/sec-10k)
+[examples/sec-10k](https://github.com/fidetolabs/qanat/tree/main/examples/sec-10k)
 — a corpus of real filings to try it on
 
 Release notes are in
-[CHANGELOG.md](https://github.com/stlavocado/qanat/blob/main/CHANGELOG.md).
+[CHANGELOG.md](https://github.com/fidetolabs/qanat/blob/main/CHANGELOG.md).
 Pull requests welcome —
-[CONTRIBUTING.md](https://github.com/stlavocado/qanat/blob/main/CONTRIBUTING.md).
+[CONTRIBUTING.md](https://github.com/fidetolabs/qanat/blob/main/CONTRIBUTING.md).
 Licensed under the [MIT License](LICENSE).

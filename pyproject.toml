@@ -9,7 +9,7 @@ description = "A data platform for processing metrics from filings. It reads com
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
-authors = [{ name = "Stateless Avocado" }]
+authors = [{ name = "Fideto" }]
 keywords = ["mcp", "mcp-server", "model-context-protocol", "investment-research", "stock-screener", "point-in-time", "financial-data", "data-platform", "duckdb"]
 classifiers = [
   "Development Status :: 4 - Beta",
@@ -54,8 +54,8 @@ prices = [
 qanat = "qanat.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/stlavocado/qanat"
-Source = "https://github.com/stlavocado/qanat"
+Homepage = "https://github.com/fidetolabs/qanat"
+Source = "https://github.com/fidetolabs/qanat"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/qanat"]
