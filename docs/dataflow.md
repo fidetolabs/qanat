@@ -236,8 +236,8 @@ argument, because it meant both lists at once.
 | --- | --- | --- |
 | `data` | 21 | reads the tables as they stood on a past date, lists the companies and reads one, reads the filings, reads a metric's whole history with `read_metric_timeline` and checks one value with `trace_metric_value`, says what is left to do, picks the project |
 | `research` | 28 | `list_definitions`, `read_script`, `screen_companies`, `check_coverage`, `find_filings`, `list_subscriptions`, `list_filters` |
-| **`full`** *(default)* | 41 | `check_project`, `preview_changes`, `run_project`, `list_executions`, `set_sec_contact`, `ingest_filings`, `preview_filing_removal`, `remove_filing`, `drop_table`, `subscribe_filings`, `unsubscribe_filings`, `define_universe`, `create_project` |
-| `authoring` | 49 | `define_metric`, `remove_metric`, `define_transform`, `remove_transform`, `define_ingestion`, `save_filter`, `remove_filter`, `delete_project` |
+| **`full`** *(default)* | 42 | `check_project`, `preview_changes`, `run_project`, `list_executions`, `set_sec_contact`, `ingest_filings`, `preview_filing_removal`, `remove_filing`, `drop_table`, `widen_table`, `subscribe_filings`, `unsubscribe_filings`, `define_universe`, `create_project` |
+| `authoring` | 50 | `define_metric`, `remove_metric`, `define_transform`, `remove_transform`, `define_ingestion`, `save_filter`, `remove_filter`, `delete_project` |
 
 **The nesting is the information.** A server started at `research` offers the `data` tools too, and
 nothing in a request can widen the scope the flag set at startup. The list is short because every

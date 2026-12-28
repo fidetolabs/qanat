@@ -2,6 +2,43 @@
 
 ## 0.13.1
 
+### A project ingested before the provenance columns can ingest again
+
+`widen_table` is the forward path from a refusal that was right and had no way
+past it. A project whose `raw.documents` was written before `_qanat_execution`
+and `_qanat_written` existed had **every** ingest refused — the incoming rows
+carry them, the table does not, and an append that cannot carry an incoming
+column is refused rather than dropping it silently, which is the fix from
+`issues/an-append-writes-a-new-column-into-a-void.md` doing its job. Nothing on
+the surface closed that difference, and the one shape that obviously cleared it
+— dropping `raw.documents` — takes the corpus with it. Measured on the author's
+own `check` project: 22 documents, 330 sections, 17,716 facts, six metric
+tables, all readable, and not one filing ingestable since.
+
+The widening is **in place and explicit**. Without `confirm` it adds nothing and
+names the columns it would add, the rows already there and what they will read;
+with it the columns go on inside one `job_execution` of kind `migration`, which
+reports **zero rows written** because no row was rewritten. Existing values are
+untouched and **nothing is backfilled**: a row that landed before the columns
+existed reads null in them, and null there honestly means *this project recorded
+no provenance then* — an invented execution id would be a false claim about
+where a row came from. A second call adds nothing and says so.
+
+It is refused when the difference is anything other than provenance. A column
+that disappeared, a type that moved, a rename, or a new data column cannot be
+closed by adding a null — a null in a data column reads as *the filing said
+nothing* when the filing said plenty — and those are a rebuild, which is
+`drop_table`. The append refusal now names whichever of the two remedies
+applies, through one shared classifier (`store.shape_gap`), so the sentence that
+stops a write also says how to get past it.
+
+20 new tests over both store kinds, including the frozen project's own sequence
+end to end: the pass refused, the table widened, the same pass `ok`, the older
+rows still null. Sensitivity: drop the whole guard — accept a dropped column, a
+changed type and a new data column alike — and exactly 5 of them fail; drop only
+the changed-type clause and exactly 1 does. Suite 772 → 792 passed on duckdb and
+on parquet; ruff clean.
+
 ### Install Qanat from GitHub
 
 Qanat now installs from a GitHub tag. The distribution metadata is named

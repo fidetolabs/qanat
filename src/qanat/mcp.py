@@ -1252,6 +1252,44 @@ def _drop_table(s: Session, args: dict) -> Any:
     return {"project": s.project.name, **out}
 
 
+@tool("widen_table",
+      "The forward path for a project whose table predates the engine's provenance "
+      "columns: widen it **in place** so the current writer can append to it again. "
+      "This is the door the append refusal names when the only difference is "
+      "provenance -- a project ingested under an older qanat has every ingest refused "
+      "because the incoming rows carry _qanat_execution and _qanat_written and the "
+      "table does not, and dropping the table would take the corpus with it. Without "
+      "confirm it adds nothing and says exactly which columns it would add, how many "
+      "rows are already there and what they will read. With confirm it adds them as "
+      "one job in the run log. **Existing rows keep every value and nothing is "
+      "backfilled**: a row written before the columns existed reads null in them, "
+      "which honestly means this project recorded no provenance when it landed. "
+      "Calling it twice adds nothing the second time and says so. Refused when the "
+      "difference is anything other than provenance -- a column that disappeared, a "
+      "type that moved, a rename, or a new data column -- because none of those can be "
+      "closed by adding a null; those are a rebuild, which is drop_table. `jobs.yaml` "
+      "is not touched.",
+      {"properties": {
+          "table": {"type": "string",
+                    "description": "stage.table, as list_tables returns it and as the "
+                                   "refusal named it"},
+          "confirm": {"type": "boolean",
+                      "description": "true to add the columns. Row values are not "
+                                     "touched either way"}},
+       "required": ["table"]},
+      writes=True,
+      scope="full")
+def _widen_table(s: Session, args: dict) -> Any:
+    from qanat.widening import WidenError, preview, widen
+
+    act = widen if bool(args.get("confirm")) else preview
+    try:
+        out = act(s.store, s.project, str(_need(args, "table")))
+    except WidenError as exc:
+        raise ToolError(str(exc)) from exc
+    return {"project": s.project.name, **out}
+
+
 @tool("subscribe_filings",
       "The same selection as find_filings, pointed forwards: when a matching filing "
       "appears, it is ingested. The interval and the hour are yours. A new selection "

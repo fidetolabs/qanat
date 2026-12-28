@@ -3,7 +3,7 @@
 For how a filing becomes a number an agent can read, see [dataflow.md](dataflow.md) — the whole path, with the counts read out of the bundled example rather than estimated.
 
 The README covers adding qanat to an MCP client. These are the parts that only matter once you are
-using them. There are 49 tools at `authoring`, 41 at `full`, 28 at `research` and 21 at `data`.
+using them. There are 50 tools at `authoring`, 42 at `full`, 28 at `research` and 21 at `data`.
 
 ## Why each tool is here
 
@@ -194,7 +194,7 @@ widest one.**
 qanat mcp --scope data         # 21 tools
 qanat mcp --scope research     # 28 tools
 qanat mcp                      # 41 tools
-qanat mcp --scope authoring    # 49 tools
+qanat mcp --scope authoring    # 50 tools
 ```
 
 | scope | adds | tools |

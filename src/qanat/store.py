@@ -33,7 +33,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -186,6 +186,11 @@ SEQ_COL = "_qanat_written"
 #: a transform cannot set, forge or omit its own provenance.
 ENGINE_COLS = (EXEC_COL, SEQ_COL)
 
+#: The one type both of them are. A column by the right name carrying something
+#: else was not written by this engine, and widening a table into it would be a
+#: guess about what the values in it mean.
+ENGINE_COL_TYPE = "BIGINT"
+
 #: Who is causing work right now, recorded on every event.
 #:
 #: The event log carries it, because a project that changes while you are reading
@@ -261,6 +266,114 @@ def _ident(name: str) -> str:
 #: DuckDB's names for the integer types, as `duckdb_columns()` reports them.
 INT_TYPES = ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT",
              "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT", "UHUGEINT")
+
+
+@dataclass(frozen=True)
+class Gap:
+    """The difference between a table as held and the rows a writer now lands.
+
+    **Three differences, and only one of them is a migration.** A column that
+    arrived is the one case a held table can be *widened* into, and only when
+    every arriving column is provenance the engine itself adds -- those are the
+    only columns whose value for an older row is honestly nothing. A column that
+    went, a column whose type moved, and a new column carrying data are all
+    something else: the rows underneath them would have to be recomputed, and
+    nulling them in would be inventing what the filing said. See
+    `internal issue: a-project-ingested-before-the-provenance-columns-can-never-ingest-again.md`.
+    """
+
+    #: Named by the writer, missing from the table.
+    added: tuple[str, ...] = ()
+    #: Held by the table, not named by the writer.
+    gone: tuple[str, ...] = ()
+    #: Named by both, under two different types: (column, held, arriving).
+    retyped: tuple[tuple[str, str, str], ...] = ()
+
+    @property
+    def matched(self) -> bool:
+        """Nothing to say: the table already holds what is arriving."""
+        return not (self.added or self.gone or self.retyped)
+
+    @property
+    def is_widening(self) -> bool:
+        """Can this difference be closed by adding columns, honestly?
+
+        Only when every arriving column is one of the engine's own, and nothing
+        went and nothing was retyped. **`added` carrying a data column fails
+        this**, however harmless it looks: a null in a data column reads as
+        *the filing said nothing*, and the filing said plenty -- the row simply
+        predates the column. That is a rebuild.
+        """
+        return (bool(self.added) and not self.gone and not self.retyped
+                and set(self.added) <= set(ENGINE_COLS))
+
+    def why_not(self) -> str:
+        """Why this difference is not a widening, in words a person can act on."""
+        said = []
+        if self.gone:
+            said.append(
+                f"the table holds {', '.join(self.gone)}, which the current writer "
+                f"does not land -- a column that disappeared is not a widening")
+        if self.retyped:
+            said.append(
+                "the type moved on " + ", ".join(
+                    f"{c} ({was} held, {now} arriving)" for c, was, now in self.retyped)
+                + " -- a changed type is not a widening")
+        data = sorted(set(self.added) - set(ENGINE_COLS))
+        if data:
+            said.append(
+                f"{', '.join(data)} would be added as data rather than as provenance, "
+                f"and a null there would read as 'the filing said nothing' when the "
+                f"filing said plenty")
+        return "; ".join(said)
+
+
+def shape_gap(have: Mapping[str, str], arriving: Mapping[str, str]) -> Gap:
+    """Compare a held table's columns against the ones a writer now lands.
+
+    Both sides are column -> type. **An empty type on either side is not
+    compared**, because a caller that knows a column's name and not its type is
+    asking about presence, and a made-up type would answer a question it did not
+    ask.
+    """
+    added = tuple(sorted(set(arriving) - set(have)))
+    gone = tuple(sorted(set(have) - set(arriving)))
+    retyped = tuple(
+        (c, str(have[c]), str(arriving[c]))
+        for c in sorted(set(have) & set(arriving))
+        if have[c] and arriving[c] and str(have[c]).upper() != str(arriving[c]).upper()
+    )
+    return Gap(added, gone, retyped)
+
+
+def mismatch(ref: str, have: Sequence[str], incoming: Sequence[str]) -> str:
+    """The sentence an append refuses with, and the way forward it names.
+
+    **The refusal used to end at the column names.** It is correct -- an append
+    that cannot carry an incoming column drops it, and dropping it silently is
+    the defect that refusal was built to stop -- but a project whose
+    `raw.documents` predates the provenance columns then had every future
+    ingest refused with nothing on the surface that could clear it. The names of
+    the two remedies belong in the sentence that stops the write.
+    """
+    gap = shape_gap({c: "" for c in have}, {c: "" for c in incoming})
+    forward = (
+        "Every row written before they existed reads null there, which is what "
+        "'this project recorded no provenance then' honestly looks like: widen "
+        f"the table in place with the `widen_table` tool, which adds "
+        f"{' and '.join(gap.added)} and touches no existing row's values."
+        if gap.is_widening else
+        "An append can only add rows to the columns a table already has, so the "
+        "table has to be rebuilt to carry a new one: drop it with the "
+        "`drop_table` tool, then run the definition that writes it again."
+    )
+    return (
+        f"{ref}: the incoming rows do not match the table. "
+        + (f"New column(s): {', '.join(gap.added)}. " if gap.added else "")
+        + (f"Missing: {', '.join(gap.gone)}. " if gap.gone else "")
+        + f"The table holds: {', '.join(have)}. "
+        + forward
+    )
 
 
 def as_instant(col: str, dtype: str | None = None) -> str:
@@ -1176,14 +1289,7 @@ class Store:
                         "ORDER BY column_index", [self.home, name]).fetchall()]
                     incoming = list(df.columns)
                     if set(have) != set(incoming):
-                        added = sorted(set(incoming) - set(have))
-                        gone = sorted(set(have) - set(incoming))
-                        raise ValueError(
-                            f"{ref}: the incoming rows do not match the table. "
-                            + (f"New column(s): {', '.join(added)}. " if added else "")
-                            + (f"Missing: {', '.join(gone)}. " if gone else "")
-                            + f"The table holds: {', '.join(have)}"
-                        )
+                        raise ValueError(mismatch(ref, have, incoming))
                     self._widen(name, ref, have)
                     cols = ", ".join(f'"{_ident(c)}"' for c in have)
                     if key:
@@ -1263,14 +1369,7 @@ class Store:
                         "ORDER BY column_index", [self.home, name]).fetchall()]
                     incoming = list(df.columns)
                     if set(have) != set(incoming):
-                        added = sorted(set(incoming) - set(have))
-                        gone = sorted(set(have) - set(incoming))
-                        raise ValueError(
-                            f"{ref}: the incoming rows do not match the table. "
-                            + (f"New column(s): {', '.join(added)}. " if added else "")
-                            + (f"Missing: {', '.join(gone)}. " if gone else "")
-                            + f"The table holds: {', '.join(have)}"
-                        )
+                        raise ValueError(mismatch(ref, have, incoming))
                     cols = ", ".join(f'"{_ident(c)}"' for c in have)
 
                     # `appending` is read once, above. Asking `_exists` again here
@@ -1810,6 +1909,67 @@ class Store:
         except Exception:  # noqa: BLE001 -- no catalogue: assume none
             return []
         return [c for c in ENGINE_COLS if c in have]
+
+    def column_types(self, ref: str) -> dict[str, str]:
+        """Every column this table holds, engine columns included, with its type.
+
+        `table_info` deliberately hides the engine's own columns -- it answers
+        what a caller may read. **Widening is about the shape of the table and
+        not about what a caller may read**, so it needs the whole list, which is
+        why this is its own method rather than a flag on that one.
+        """
+        name = phys(ref)
+        with self._lock:
+            return {c: str(t) for c, t in self.con.execute(
+                "SELECT column_name, data_type FROM duckdb_columns() WHERE "
+                "database_name = current_catalog() AND schema_name = ? AND "
+                "table_name = ? ORDER BY column_index", [self.home, name]).fetchall()}
+
+    def add_provenance_columns(self, ref: str) -> list[str]:
+        """Give a held table the engine's provenance columns. Returns the ones added.
+
+        **No row's values are touched and nothing is backfilled.** A row written
+        before the columns existed reads null in them, and null here is the
+        honest answer: this project recorded no execution when that row landed,
+        and an invented id or timestamp would be a claim about provenance that
+        is false -- and this project's fidelity rule refuses a bent copy of the
+        original more strongly than it refuses a hole that reports itself.
+
+        A DuckDB table gets two `ALTER TABLE ... ADD COLUMN`, which is metadata:
+        the rows are not read. **A parquet table is rewritten**, because a
+        parquet file is not edited -- the same thing `prune_rows` and
+        `delete_where` already do on that kind, and the select is `SELECT *`
+        with two null literals bolted on, so every stored value crosses
+        unchanged. The alternative, a zero-row part carrying the wide schema for
+        `union_by_name` to pad the others against, costs nothing once and then
+        costs every keyed append forever: a part with no rows has no column
+        statistics, so `_overlaps` can never rule it out again.
+
+        Returns `[]` when the table already holds both, which is what makes
+        calling this twice a no-op rather than a second rewrite.
+        """
+        name = phys(ref)
+        with self._lock:
+            have = {c for (c,) in self.con.execute(
+                "SELECT column_name FROM duckdb_columns() WHERE database_name = "
+                "current_catalog() AND schema_name = ? AND table_name = ?",
+                [self.home, name]).fetchall()}
+            missing = [c for c in ENGINE_COLS if c not in have]
+            if not missing:
+                return []
+            if self.kind == "parquet":
+                added = ", ".join(
+                    f'CAST(NULL AS {ENGINE_COL_TYPE}) AS "{_ident(c)}"' for c in missing)
+                self._publish(name, f"SELECT *, {added} FROM {self._q(name)}")
+            else:
+                for col in missing:
+                    self.con.execute(
+                        f'ALTER TABLE {self._q(name)} ADD COLUMN '
+                        f'"{_ident(col)}" {ENGINE_COL_TYPE}')
+            self._now_view(ref)
+            if self.as_of is not None:
+                self._shadow(ref)
+        return missing
 
     def _current(self, ref: str, inner: str) -> str:
         """One row per key, newest write wins, and the engine's columns hidden.
