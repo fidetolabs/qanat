@@ -1,0 +1,38 @@
+name: docs
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - 'README.md'
+      - 'CONTRIBUTING.md'
+      - 'CLAUDE.md'
+      - 'docs/**.md'
+      - 'examples/**.md'
+      - '.github/workflows/docs.yml'
+  pull_request:
+    paths:
+      - 'README.md'
+      - 'CONTRIBUTING.md'
+      - 'CLAUDE.md'
+      - 'docs/**.md'
+      - 'examples/**.md'
+      - '.github/workflows/docs.yml'
+jobs:
+  documentation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --frozen --extra dev
+      - name: Validate documented tools and instructions
+        run: >-
+          uv run pytest -q
+          tests/test_the_surface.py::test_every_tool_traces_to_a_written_flow
+          tests/test_the_surface.py::test_every_flow_names_a_tool_that_exists
+          tests/test_the_surface.py::test_the_tool_entry_rule_is_written_down_with_the_new_clause
+          tests/test_the_surface.py::test_no_tool_exists_because_one_door_needs_it
+          tests/test_the_surface.py::test_the_published_scope_counts_are_the_real_ones
+          tests/test_projects.py::test_nothing_tells_a_reader_to_export_a_contact_qanat_refuses

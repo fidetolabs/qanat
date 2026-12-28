@@ -4,8 +4,41 @@ on:
   # so 41 commits on a branch with no PR open were never checked at all -- the
   # lint and the batteries had been broken for days and the merge to main was the
   # first thing that ran them.
-  push: { branches: ["**"] }
+  # Pure documentation and presentation assets do not need the full suite.
+  # Documentation contracts are checked separately in docs.yml.
+  push:
+    branches: ["**"]
+    paths-ignore:
+      - 'README.md'
+      - 'CONTRIBUTING.md'
+      - 'CLAUDE.md'
+      - 'CHANGELOG.md'
+      - 'docs/**.md'
+      - 'examples/**.md'
+      - 'audit/**.md'
+      - 'audit/runs/**/report-*.html'
+      - 'assets/**.jpg'
+      - 'assets/**.jpeg'
+      - 'assets/**.png'
+      - 'assets/**.svg'
+      - 'assets/**.webp'
+      - 'assets/**.gif'
   pull_request:
+    paths-ignore:
+      - 'README.md'
+      - 'CONTRIBUTING.md'
+      - 'CLAUDE.md'
+      - 'CHANGELOG.md'
+      - 'docs/**.md'
+      - 'examples/**.md'
+      - 'audit/**.md'
+      - 'audit/runs/**/report-*.html'
+      - 'assets/**.jpg'
+      - 'assets/**.jpeg'
+      - 'assets/**.png'
+      - 'assets/**.svg'
+      - 'assets/**.webp'
+      - 'assets/**.gif'
 jobs:
   test:
     runs-on: ubuntu-latest
